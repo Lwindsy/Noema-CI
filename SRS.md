@@ -1,0 +1,623 @@
+# Noema CI 软件需求规格说明（SRS）
+
+| 项 | 内容 |
+|---|---|
+| 版本 | 0.2（草稿） |
+| 日期 | 2026-11-30 |
+| 状态 | 待评审 |
+| 适用范围 | Noema CI 第一版，开发周期一个月 |
+| 相关资料 | `decisions.md`（设计决策 ADR-001 至 ADR-017）、`Research/01-literature-review.md`（文献与数据集调研）、`Research/02-audit.md`（调研审核） |
+
+### 修订记录
+
+| 版本 | 日期 | 说明 |
+|---|---|---|
+| 0.1 | 2026-11-28 | 初稿：范围、功能与非功能需求、数据与接口规格、里程碑。 |
+| 0.2 | 2026-11-30 | 按 `decisions.md` 的 16 条决策和调研结论重写。主要变化：Python 完整实现，TS/Java 只做诊断；分诊改为级联；防作弊规则分级；新增审查 agent、按假设工作的修复方式和工具清单；skill 分层存储；实验改为三组配对、主实验用 Haiku 5.5；数据集定为 CI-Repair-Bench；补充泄漏控制和统计报告要求。 |
+
+---
+
+## 1. 引言
+
+### 1.1 目的
+
+本文档定义 Noema CI 第一版的功能、约束、接口、数据格式和验收标准。拆分任务、审核 PR 和里程碑验收都以本文档为依据。需求变更先改本文档，再改代码。每条需求注明依据的 ADR。理由写在 `decisions.md` 里，本文档不再重复。
+
+### 1.2 项目定位
+
+Noema CI 是一个**练手和简历项目**，不是商业产品。需求取舍遵循三条原则：
+
+1. **可演示**：有一个端到端可运行的演示：真实仓库里 CI 失败，自动开出修复 PR，CI 变绿。
+2. **可量化**：核心主张都有实验数据支撑。
+3. **经得起追问**：文档、README 和简历里写的每一项能力都真实实现过，没做的不写。对外表述必须和实验实际测量的内容一致（ADR-013、ADR-014）。
+
+分发渠道、多租户、计费、新用户引导等产品化需求不在范围内。
+
+### 1.3 产品范围
+
+一句话定位：
+
+> **Noema CI**: an LLM agent that repairs failed GitHub Actions runs behind deterministic safety gates, and learns reusable skills only from CI-verified fixes. Full repair for Python; diagnosis for TypeScript and Java.
+
+第一版要做的：
+
+- 处理 GitHub Actions 上的 CI 失败，先分诊，再决定是否修改代码（ADR-001）。
+- **Python**：完整流程，包括复现、修复、多道闸门验证、以 PR 形式交付，以及从验证过的修复中学习 skill。
+- **TypeScript、Java**：只做失败档案、分诊和诊断报告，不自动修复（ADR-014）。
+- 可复现的评测：在 CI-Repair-Bench 上按时间回放，三组配对实验（ADR-007、ADR-012、ADR-013）。
+
+不做的事见第 10 节。
+
+### 1.4 术语
+
+| 术语 | 含义 |
+|---|---|
+| run / job / step | GitHub Actions 的一次 workflow 运行 / 其中一个作业 / 作业中的一个步骤 |
+| attempt | 同一个 run 的第几次执行（`run_attempt`），重跑会递增 |
+| 失败档案（dossier） | 模型开始工作前，由确定性代码从日志和仓库信息整理出的结构化失败描述 |
+| 失败签名（failure signature） | 把报错中的变量部分替换成占位符后得到的指纹，用于去重、分诊和 skill 检索（ADR-005） |
+| 分诊（triage） | 判断失败属于代码问题、暂时性环境问题、持续性环境问题、flaky，还是无法判断（ADR-001） |
+| 内循环 / 外循环 | 内循环在容器里只跑失败的测试和相关测试；外循环在 GitHub 上跑完整 CI，作为最终判定（ADR-003） |
+| 闸门（gate） | 修复必须依次通过的检查：防作弊规则、内循环、审查 agent、外循环、人工审查（ADR-008） |
+| 假设记录 | 修复 agent 对根因的结构化假设：假设、证据、验证方法、预计改动范围（ADR-015） |
+| 修复状态对象 | 一次修复的全部关键结果，可以整体序列化保存，不参与上下文压缩（ADR-009、ADR-011） |
+| 审查 agent | 与修复 agent 分开的模型调用，只判断规则和 CI 判断不了的灰色地带；先盲审，再对照假设记录（ADR-008、ADR-015） |
+| skill | 从验证过的修复中提炼出的可复用修复经验 |
+| 候选 / 正式 skill | 新 skill 是候选（candidate），在另一次失败中帮上忙后晋升为正式（active）（ADR-006） |
+| 分层存储 | skill 默认只在本仓库生效，在至少 2 个仓库帮上忙后升级为全局 skill（ADR-013） |
+| 作弊式修复 | 通过删测试、加 skip、修改 workflow 等方式让 CI 变绿，而没有真正修好问题（ADR-002） |
+| 实验组（arm） | 评测中的一种配置：`no-skill`、`repo-skill`、`layered-skill` |
+| 主比较 | 跑实验前指定、按正常显著性标准检验的那一对实验组：`no-skill` 对 `layered-skill`（ADR-013） |
+| 开发集 / 测试集 | 开发集用于调 prompt 和预实验，测试集只在正式实验中使用，两者不相交（ADR-012） |
+| 回放（replay） | 用历史失败离线重现修复过程，用于评测 |
+
+### 1.5 文档约定
+
+- **需求编号**：`FR-<模块>-<序号>` 为功能需求，`NFR-<类别>-<序号>` 为非功能需求，`D-<序号>` 为设计决策，`C-` 为约束，`A-` 为假设。
+- **优先级**（MoSCoW）：Must 必须做；Should 应该做，时间不够可以延后；Could 有余力再做；Won't 本版明确不做。
+- **里程碑**：W1–W4 表示第几周交付，见第 9 节。
+- **验证方式**：T = 自动化测试，D = 演示，E = 实验数据，I = 人工检查。
+- **【待确认】**：需要作者拍板或等实验结果再定的条目，汇总在第 11 节。
+
+---
+
+## 2. 总体描述
+
+### 2.1 与 Noema 运行时的关系
+
+Noema CI 构建在现有的 Noema 运行时之上，不另起炉灶。
+
+| 类别 | 内容 |
+|---|---|
+| 原样复用 | Agent 主循环与流式调用、读写文件工具（含"先读后写"和 mtime 校验）、prompt cache、成本统计与预算上限（`pricing.py`、`--max-cost`、`--max-turns`）、子 agent、Anthropic / OpenAI 两种协议与 `APIKEY` / `API` 配置 |
+| 改造复用 | 权限系统与 `shell_safety` → CI 策略；`retrieve_relevant_skills` → 按失败签名两级打分检索；`online_ingest` → 以"修复过程 + CI 判定"为输入；`online_skill_eval` → 时间顺序回放实验；`eval/run_gaia.py` → CI 修复回放评测框架 |
+| 新增（`agents/ci/`） | GitHub 客户端、失败档案、语言适配器、复现后端、分诊、策略检查、审查 agent、修复状态对象、`noema ci` 命令行入口、GitHub Action 封装 |
+| 本场景不使用 | REPL、计划模式（CI 中没有人在线审批，改用假设记录，ADR-015）、交互式审批、长期记忆（作用由 skill 库取代）。代码保留，CI 流程不调用 |
+
+### 2.2 运行形态
+
+两种形态共用同一条核心流水线：
+
+- **在线**：用户仓库中的 workflow 失败后，由 GitHub Action 通过 `workflow_run` 触发（ADR-009）。
+- **离线**：评测框架从数据集读取任务，在开发机上回放；外循环 CI 在评测用的 fork 仓库上运行。
+
+核心流水线：
+
+```
+CI 失败（workflow_run，防循环：ADR-009）
+  │  来自 fork PR？──► 一次无工具的模型调用写诊断，由 workflow 代码发评论（ADR-010）
+  ▼
+失败档案：切日志、去噪、提取报错、生成签名、矩阵去重、变更上下文
+  ▼
+分诊（级联，ADR-001）
+  ├─ 暂时性环境问题 ──► 重跑（仅在线）
+  ├─ flaky / 不确定 ──► 只写报告
+  └─ 代码问题 / 持续性环境问题（依赖冲突）
+        ▼
+      复现（容器内，必须稳定失败）
+        ▼
+      修复 agent：按假设工作，在假设内边想边做（ADR-015）
+        │  受限工具（ADR-016）、按签名检索 skill（ADR-005）、上下文管理（ADR-011）
+        ▼
+      闸门，从便宜到贵（ADR-008），任何一关不过就带着理由回到修复，直到预算用完（ADR-003）
+        反作弊规则（ADR-002）→ 内循环（ADR-003）→ 审查 agent：先盲审、后对照（ADR-015）→ 外循环 CI
+        ▼
+      PR ──► 人工审查（永不自动合并，D-4）
+        ▼
+      验证通过 ──► 写入候选 skill ──► 帮上其他失败后晋升（ADR-006、ADR-013）
+预算用完 ──► 不提交改动，提交报告：试过什么、每次怎么失败、最可能的原因
+```
+
+### 2.3 用户与场景
+
+| 用户 | 场景 |
+|---|---|
+| U1 仓库维护者 | 在仓库里加一个 workflow 文件和两个 secret，CI 失败后收到修复 PR 或诊断评论（演示场景） |
+| U2 实验者（作者本人） | 导入数据集，运行回放评测和统计分析，生成报告 |
+
+### 2.4 运行环境
+
+| 环境 | 说明 |
+|---|---|
+| 开发机 | Windows 11，Python ≥ 3.10，Docker Desktop（WSL2 后端） |
+| 离线回放 | 开发机上运行 agent 和容器（内循环）；外循环在评测 fork 仓库的 GitHub 托管 runner 上运行 |
+| 在线运行 | GitHub Actions `ubuntu-latest` |
+
+### 2.5 约束
+
+| ID | 约束 |
+|---|---|
+| C-1 | 开发周期一个月 |
+| C-2 | CI 平台只支持 GitHub Actions |
+| C-3 | Python 完整实现；TypeScript / JavaScript、Java 只实现诊断（ADR-014）；Go、Rust 只保留适配器接口 |
+| C-4 | 模型通过 Anthropic 或 OpenAI 兼容协议接入，不绑定厂商 |
+| C-5 | API 预算约为 Claude $100、GPT $100，至少一半留给开发调试（ADR-012） |
+| C-6 | 遵守仓库 `AGENTS.md`：`main` 上的源码注释和 docstring 用英文 |
+| C-7 | 不部署、不托管任何服务端 |
+
+### 2.6 假设与依赖
+
+| ID | 假设 |
+|---|---|
+| A-1 | 可以通过 GitHub REST API 和 token 读取公开仓库的运行记录和日志 |
+| A-2 | 开发机和评测环境可以使用 Docker |
+| A-3 | 评测用 fork 仓库是公开仓库，GitHub 托管 runner 免费；fork 默认不运行 workflow，需要逐个启用 Actions |
+| A-4 | CI-Repair-Bench（CRB）的参考修复在今天仍有相当比例可以通过 CI；具体比例由预实验测出（FR-EVAL-2） |
+| A-5 | CRB 没有许可声明，只用于评测，不再分发数据和派生日志 |
+| A-6 | CRB 的日志是 2026 年按标准化 workflow 重放生成的，不是原始运行日志 |
+
+---
+
+## 3. 关键设计决策
+
+完整的背景、方案对比和代价见 `decisions.md`。
+
+| ID | 决策 | 依据 | 状态 |
+|---|---|---|---|
+| D-1 | **执行模型**：agent 在容器外运行，所有命令只能发进容器执行；API key 和 GitHub token 不进容器 | ADR-004 | 已定 |
+| D-2 | **复现后端**：内循环用 Docker；外循环用 GitHub 托管 runner（离线时在评测 fork 上运行）。第一版不使用 `act`：它的 workflow 兼容性有限，最接近官方的镜像超过 18GB | 调研 Q7 | 已定 |
+| D-3 | **数据集**：主数据为 CRB；TS/Java 的检查用 GHALogs 原始日志和 Multi-SWE-bench、SWE-PolyBench 的补丁；dossier 评测可用 LogDx-CI；第一版不自行挖掘 | ADR-014、调研 §1 | 已定 |
+| D-4 | **交付方式**：修复以 PR 形式交付，由人合并；任何情况下都不自动合并 | ADR-001 | 已定 |
+| D-5 | **推送用的 token**：`GITHUB_TOKEN` 推送的提交不会触发新的 workflow，所以用用户提供的 PAT 推送分支和开 PR；防循环的责任因此由 Noema CI 承担 | ADR-009 | 已定 |
+| D-6 | **skill 存储**：在线时按仓库存储，以 PR 形式写入目标仓库的 `.noema/skills/`；离线实验采用分层存储，每个实验组使用独立的 skill 目录 | ADR-006、ADR-013 | 已定 |
+| D-7 | **模型**：主实验用 Claude Haiku 5.5；小规模案例展示用 Claude Sonnet 5.5；GPT 额度的用途待定 | ADR-012 | 部分已定 |
+
+---
+
+## 4. 功能需求
+
+### 4.1 接入（FR-ING）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-ING-1 | `noema ci fix --repo <owner/name> --run-id <id>` 拉取 run 元数据（`head_sha`、`head_branch`、`head_repository`、workflow 文件路径、`run_attempt`、`conclusion`）以及失败的 job 和 step | Must | W4 | T |
+| FR-ING-2 | 离线模式：从任务文件（§6.1）读取仓库、提交和日志快照，不访问 GitHub 日志接口 | Must | W1 | T |
+| FR-ING-3 | 事件驱动：`workflow_run` 事件 `completed` 且 `conclusion == failure` 时调用 FR-ING-1（ADR-009） | Must | W4 | D |
+| FR-ING-4 | 防循环第一层：workflow 的触发条件排除以 `noema/fix-` 开头的分支（ADR-009） | Must | W4 | T |
+| FR-ING-5 | 防循环第二层：启动后再检查分支名和提交者，发现是 Noema CI 自己产生的提交就直接退出（ADR-009） | Must | W4 | T |
+| FR-ING-6 | 一个任务只有一个负责者：修复分支上外循环 CI 的结果，由推送它的那次运行自己轮询处理，不另外触发（ADR-009） | Must | W4 | T |
+| FR-ING-7 | fork 识别：`github.event.workflow_run.head_repository.full_name` 与 `github.repository` 不同时，转入只诊断流程（FR-POL-6，ADR-010） | Must | W4 | T |
+| FR-ING-8 | 去重：同一 `head_sha` 上签名相同的失败已经处理过时跳过，避免重复开 PR | Should | W4 | T |
+
+### 4.2 失败档案（FR-DOS）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-DOS-1 | 定位失败的 job 和 step：在线时用 jobs API 中 step 的 `conclusion`，离线时用快照 | Must | W1 | T |
+| FR-DOS-2 | 截取失败步骤的日志，去掉 ANSI 转义符、时间戳前缀、`##[group]` 等 GitHub 标记和进度条噪声 | Must | W1 | T |
+| FR-DOS-3 | 报错抽取：优先交给语言适配器；没有匹配的适配器时，用通用规则回退（`error` / `fail` / `exception` 等关键词前后各取一段上下文） | Must | W1 | T |
+| FR-DOS-4 | 失败签名：把名字、路径、行号、版本号、内存地址等变量部分替换成占位符（如 `<NAME>`、`<PATH>`、`line <N>`、`<VER>`、`<ADDR>`），保留"工具 + 错误类型 + 模板词"；同时单独保存被替换掉的变量词，供两级打分使用（ADR-005） | Must | W1 | T |
+| FR-DOS-5 | 矩阵去重：同一个 run 里多个 job 的签名相同时合并为一条，并记录受影响的矩阵组合 | Should | W1 | T |
+| FR-DOS-6 | 变更上下文：失败步骤的 `run:` 命令、`setup-*` 指定的版本、失败提交相对父提交的改动。**离线回放时不得使用 `sha_success` 或任何晚于失败的提交**（ADR-007） | Must | W1 | T |
+| FR-DOS-7 | 输出结构化 JSON（§6.2），并渲染成给模型的文本；token 上限可配置，默认 8k【待确认】，超出时按优先级裁剪 | Must | W1 | T |
+| FR-DOS-8 | 发送给模型之前，对常见凭据格式（`ghp_`、`github_pat_`、`sk-`、`AKIA` 等）做脱敏 | Must | W1 | T |
+| FR-DOS-9 | 日志按不可信数据处理：渲染时用明确的数据边界包裹，并声明边界内的内容只是数据（ADR-004 中可靠程度最低的一层，不能单独依赖） | Must | W2 | T / I |
+
+### 4.3 语言适配器（FR-LANG）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-LANG-1 | 统一接口：`detect(repo)`、`extract_errors(log)`、`signature_rules()`、`cheat_patterns()` 为诊断层，所有语言都实现；`env_spec(workflow, repo)`、`related_tests(changed_files)`、`run_tests(selection)` 为修复层，只有 Python 实现 | Must | W1 | T |
+| FR-LANG-2 | Python 适配器（完整）：识别 `pyproject.toml` / `requirements*.txt`；报错覆盖 pytest、ruff / flake8、mypy、pip 安装失败；作弊写法包括 `@pytest.mark.skip`、`skipif`、`xfail`、`pytest.skip(`；相关测试选择方法【待确认】（按文件名、按 import 关系或按覆盖率，ADR-003） | Must | W1–W2 | T |
+| FR-LANG-3 | TypeScript / JavaScript 适配器（诊断层）：识别 `package.json` 和锁文件；报错覆盖 tsc、jest / vitest、eslint、依赖安装失败；作弊写法包括 `it.skip`、`describe.skip`、`xit`、`test.skip` | Must | W4 | T |
+| FR-LANG-4 | Java 适配器（诊断层）：识别 `pom.xml`、`build.gradle(.kts)`；报错覆盖 javac、Maven Surefire、Gradle 测试任务；作弊写法包括 `@Disabled`、`@Ignore`、`-DskipTests`、`-x test` | Should | W4 | T |
+| FR-LANG-5 | TS/Java 诊断检查：用 GHALogs 的真实失败日志抽样检查报错提取是否正确；用 Multi-SWE-bench、SWE-PolyBench 的补丁检查反作弊规则的误报。对外只表述为"支持诊断"（ADR-014） | Should | W4 | E / I |
+| FR-LANG-6 | Go、Rust 只保留接口说明，不实现 | Won't | — | — |
+
+### 4.4 复现（FR-REP）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-REP-1 | 复现后端接口：`prepare(task) -> Env`、`run(env, cmd, timeout) -> (exit_code, output)`、`cleanup(env)` | Must | W1 | T |
+| FR-REP-2 | Docker 后端：每个任务一个容器，用完即弃；镜像由适配器的 `env_spec` 决定；把检出目录挂载进容器；用命名卷缓存依赖；每条命令有超时 | Must | W1 | T |
+| FR-REP-3 | 容器内不出现宿主机凭据：不挂载 home 目录，不传入 `GITHUB_TOKEN`、PAT 或 LLM key（ADR-004） | Must | W1 | T |
+| FR-REP-4 | 容器网络与 agent 网络分开管理：容器只允许访问包仓库（PyPI 等），或只在安装依赖阶段联网（ADR-004） | Must | W2 | T |
+| FR-REP-5 | 修复前复现：在容器中运行复现命令，确认失败稳定出现后才进入修复（ADR-001） | Must | W2 | T |
+| FR-REP-6 | 外循环后端（离线）：把修复推送到评测 fork 的专用分支，在 GitHub 托管 runner 上运行原 workflow 并轮询结果；提供批量为 fork 启用 Actions 的脚本或检查清单 | Must | W2 | T / I |
+
+### 4.5 分诊（FR-TRI）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-TRI-1 | 输出类别 `code` / `env-transient` / `env-persistent` / `flaky` / `unknown`，附置信度和理由（ADR-001） | Must | W2 | T |
+| FR-TRI-2 | 级联判断，从便宜到贵：日志规则匹配 → diff 相关性 → 历史记录（同一签名是否时有时无）→ 阅读测试代码 → 整组重跑。每一级都可以回答"不确定"，只有确定时才提前结束；能用事实判断的，不交给模型 | Must | W2 | T |
+| FR-TRI-3 | 判断 flaky 时重跑整个 job，不单独重跑一个测试，以免漏掉测试之间的顺序依赖 | Must | W2 | T |
+| FR-TRI-4 | 处理路由：`env-transient` 重跑（只在在线模式）；`flaky`、`unknown` 只写报告；`code`、`env-persistent` 进入复现和修复。修改依赖文件同样走修复流程和全部闸门 | Must | W2 | T |
+| FR-TRI-5 | 分诊评测：CRB 构造时剔除了 flaky 实例，所以第一版只验证方法，不报告准确率 | Could | W4 | E |
+
+### 4.6 修复 agent（FR-FIX）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-FIX-1 | 每个任务使用独立的工作区：检出失败提交，创建分支 `noema/fix-<run_id>` | Must | W2 | T |
+| FR-FIX-2 | 工具清单按 ADR-016：读文件、搜索、改文件（只能访问工作目录，先解析真实路径；拒绝修改 `.github/workflows/`）、在容器里执行命令、运行相关测试（返回结构化结果）、查询 skill、写假设记录、结束（提交修复 / 放弃并写报告） | Must | W2 | T |
+| FR-FIX-3 | 不提供的工具：git commit / push / 开 PR、宿主机命令、agent 侧网络访问与 GitHub API、修改 skill 库（ADR-016） | Must | W2 | T |
+| FR-FIX-4 | 按假设工作：每次尝试前先写假设记录（§6.5）；在一个假设之内边想边做；假设被推翻时写新记录，并写明推翻它的证据（ADR-015） | Must | W2 | T |
+| FR-FIX-5 | 多重预算：轮数、token 花费、时间、外循环 CI 次数、更换假设的次数，任何一项用完就停止。默认值【待确认】（ADR-003、ADR-015） | Must | W2 | T |
+| FR-FIX-6 | 每轮必须带上新信息：闸门不通过时，把上一轮的改动和新的失败结果交给 agent。连续两轮错误完全相同就停止（ADR-003） | Must | W2 | T |
+| FR-FIX-7 | 优雅降级：预算用完或主动放弃时，不提交改动，输出报告：试过哪些假设和改法、每次怎么失败、目前最可能的原因（ADR-003） | Must | W2 | T |
+| FR-FIX-8 | 完成判定由代码执行，不采信模型的自我声明：agent 调用结束工具后，由流程代码依次执行闸门（FR-GATE） | Must | W2 | T |
+| FR-FIX-9 | 上下文管理（ADR-011）：固定内容（系统提示、工具列表）放在最前面并开启 prompt cache；历史只追加不修改；修复状态对象附在请求末尾；只在快装不下时才压缩，而且只压缩"过程"，不压缩"结果" | Must | W2 | T |
+| FR-FIX-10 | 修复状态对象（§6.6）保存失败档案、假设记录、每轮改动、每轮闸门结果；diff 每次从工作目录用 git 重新计算；状态对象可以整体序列化（ADR-009、ADR-011） | Must | W2 | T |
+| FR-FIX-11 | 分诊、修复、审查可以分别指定模型，沿用现有的 `APIKEY` / `API` 配置 | Should | W2 | T |
+
+### 4.7 闸门（FR-GATE）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-GATE-1 | 固定顺序，从便宜到贵：防作弊规则（FR-POL）→ 内循环 → 审查 agent（FR-REV）→ 外循环 CI → PR 与人工审查。任何一关不通过，就带着具体理由回到修复（ADR-008） | Must | W2 | T |
+| FR-GATE-2 | 内循环：在容器里运行失败的测试和相关测试（`related_tests`），相关测试包括用到被改代码的集成测试；内循环可以不完美，漏掉的由外循环兜底（ADR-003） | Must | W2 | T |
+| FR-GATE-3 | 外循环：运行完整 CI，作为最终判定（ADR-003） | Must | W2 | T |
+| FR-GATE-4 | 范围检查：diff 涉及的文件超出假设记录中"预计改动范围"时，标记给审查 agent 和人看。由代码判断，不交给模型（ADR-015） | Must | W2 | T |
+
+### 4.8 策略与防作弊（FR-POL）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-POL-1 | **拒绝**：删除测试文件或测试用例；新增 skip / xfail / disable 写法（适配器的 `cheat_patterns`）；修改 `.github/workflows/` 下的文件（ADR-002） | Must | W2 | T |
+| FR-POL-2 | **允许但标注**：修改测试期望值；修改测试或 lint 配置；新增 lint 抑制注释（`# noqa`、`# type: ignore` 等）。在 PR 中醒目标注，并写明理由，由人审查（ADR-002） | Must | W2 | T |
+| FR-POL-3 | 需要修改 workflow 的修复：只在 PR 描述中写出建议，由人修改。推送用的 token 不授予 workflow 权限（ADR-002） | Must | W4 | I |
+| FR-POL-4 | 误报校准：把规则应用到 CRB 的 565 条开发者修复上，报告每条规则的命中率。调研中的参考值：修改测试 57.3%、lint 抑制 18.8%、lint / 测试配置 15.0%、skip / xfail 5.7%、修改 workflow 2.5%。后两项会被拒绝，这就是拒绝规则误伤正当修复的比例 | Must | W3 | E |
+| FR-POL-5 | 检出率：构造人工注入的作弊补丁，报告规则的检出率 | Should | W4 | E |
+| FR-POL-6 | fork 防护：fork 触发的失败不检出、不执行其代码，不开 PR；只调用一次不带工具的模型生成诊断，由 workflow 代码发布评论，并注明是自动生成的（ADR-010） | Must | W4 | T |
+| FR-POL-7 | 残余风险：仓库的 workflow 把 secrets 传给测试步骤时，额外检查改动对环境变量和网络的访问；或者在文档中说明不建议在这类仓库上启用（ADR-002） | Could | W4 | I |
+| FR-POL-8 | PR 内容发出前扫描形似密钥的字符串，发现就拦截（ADR-004） | Must | W4 | T |
+| FR-POL-9 | Action 按最小权限声明 `permissions`（`contents: write`、`pull-requests: write`、`actions: read`） | Must | W4 | I |
+
+### 4.9 审查 agent（FR-REV）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-REV-1 | 职责只限灰色地带：改动是修好了根因还是藏起了症状（如用 try/except 吞掉异常）；"允许但标注"的测试修改理由是否成立；有没有夹带与这次失败无关的改动（ADR-008） | Must | W2 | T |
+| FR-REV-2 | 第一阶段（盲审）：使用全新的上下文，只看失败档案、diff 和测试结果，独立给出诊断和结论；结论由代码保存，之后不能修改（ADR-015） | Must | W2 | T |
+| FR-REV-3 | 第二阶段（对照）：在第一阶段的对话后面追加假设记录，让审查 agent 对照两边的结论。两边一致时提高可信度；不一致时标记给人，不让模型自己调和（ADR-015） | Must | W2 | T |
+| FR-REV-4 | 结构化输出：通过 / 打回 / 标注给人看；打回时附具体理由，作为下一轮修复的新信息（ADR-008） | Must | W2 | T |
+| FR-REV-5 | 审查模型可以和修复模型不同（可选，GPT 额度的候选用途之一，ADR-012） | Could | W3 | E |
+
+### 4.10 输出（FR-OUT）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-OUT-1 | 输出级别 `comment` / `suggest` / `pr`；在线演示默认 `pr`；不提供自动合并 | Must | W4 | T |
+| FR-OUT-2 | PR 内容：问题、分诊结论、假设记录（包括被推翻的）、改动说明、复现命令及前后结果、闸门结果、标注项、审查结论、成本；打上 `noema-ci` 标签 | Must | W4 | D |
+| FR-OUT-3 | 诊断评论：用于 flaky、unknown、fork 和放弃这几种情况；放弃时附 FR-FIX-7 的报告 | Must | W4 | D |
+| FR-OUT-4 | 本地产物：每个任务输出 `result.json`（§6.4）、`state.json`（§6.6）、`trace.jsonl`、`patch.diff` | Must | W2 | T |
+
+### 4.11 skill 学习与检索（FR-SKL）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-SKL-1 | skill 格式见 §6.3 | Must | W3 | T |
+| FR-SKL-2 | 学习门槛：只从通过全部闸门的修复中提取，即修复前已复现、通过防作弊检查、外循环 CI 连续通过 N 次（N 默认为 2【待确认】）。提取由流程代码执行，复用 `online_ingest` 的 Extractor / Maintainer，只替换输入（ADR-006） | Must | W3 | T |
+| FR-SKL-3 | 生命周期：新 skill 为 `candidate`，参与检索但权重较低；在另一次失败中被检索到并帮助修复成功后转为 `active`；多次被使用但修复仍失败，就降级或转为 `retired`。具体次数【待确认】（ADR-006） | Must | W3 | T |
+| FR-SKL-4 | 检索（ADR-005）：签名相同得主要分数；变量词也相同再加分（变量词只降权，不删除）；按分数取前几条候选，把候选的目录交给模型选择，选中后才加载全文 | Must | W3 | T |
+| FR-SKL-5 | 分层存储（ADR-013）：skill 默认只在学到它的仓库生效；在至少 2 个不同仓库帮上忙后升级为全局 skill；需要记录每条 skill 帮助过哪些仓库 | Must | W3 | T |
+| FR-SKL-6 | 防止时间泄漏：回放时，修复失败 j 只能使用来源失败 i 满足 t_fail(i) < t_fail(j) 的 skill。t_fail 取失败提交的 `commit_date`；全局层把所有仓库的失败放在一起按时间排序（ADR-007、ADR-013） | Must | W3 | T |
+| FR-SKL-7 | 使用归因：agent 在结束工具中声明用到了哪些 skill，结合现有的 usage judgment 更新统计 | Must | W3 | T |
+| FR-SKL-8 | 隔离：离线评测时每个实验组使用独立的 skill 目录 | Must | W3 | T |
+| FR-SKL-9 | 在线模式：新 skill 以 PR 的形式写入目标仓库的 `.noema/skills/`，维护者审查通过后才生效（D-6） | Could | W4 | D |
+
+### 4.12 数据集（FR-DATA）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-DATA-1 | 任务格式见 §6.1 | Must | W1 | T |
+| FR-DATA-2 | CRB 导入器：把 CRB 的 565 行转换成任务格式；按 `repo_name` 统计每个仓库的实例数 | Must | W1 | T |
+| FR-DATA-3 | 划分（ADR-012、ADR-014）：**测试集**是每个仓库实例数 ≥6 的 19 个仓库，共 385 条；**开发集**是其余约 180 条。调 prompt、预实验只用开发集 | Must | W1 | T |
+| FR-DATA-4 | 代码层面的泄漏控制（ADR-007）：检出时只获取失败提交（必要时连同它的父提交），删除其他分支和 tag；agent 的沙箱不允许访问目标仓库在 GitHub 上的页面和 API | Must | W1 | T |
+| FR-DATA-5 | 评测 fork：为每个仓库准备评测用 fork，并启用 Actions（FR-REP-6） | Must | W1 | I |
+| FR-DATA-6 | 许可干净的子集：使用 LCA 自己发布的 68 条（不是 CRB 中的同名 68 行），用于需要公开展示的结果 | Could | W4 | I |
+| FR-DATA-7 | 只发布任务 ID、统计结果和重建脚本，不再分发 CRB 的数据、日志或第三方仓库代码 | Must | W4 | I |
+| FR-DATA-8 | TS/Java 检查用数据：从 GHALogs 抽样失败日志；从 Multi-SWE-bench、SWE-PolyBench 抽样补丁（FR-LANG-5） | Should | W4 | I |
+
+### 4.13 评测（FR-EVAL）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-EVAL-1 | 回放框架：每个任务使用独立的工作区和容器；支持并发 worker 和断点续跑；结构沿用 `eval/run_gaia.py`；按时间顺序处理同一实验组内的任务 | Must | W2 | T |
+| FR-EVAL-2 | 预实验（在开发集上）：① 用 Haiku 5.5、不带 skill 修 20 个失败，成功率低于 10%（不超过 2 个）则判定存在地板效应，需要调整方案；② 抽样检查参考修复今天能否通过 CI，并测量每次外循环的耗时。判断标准在跑之前就固定（ADR-012） | Must | W1 | E |
+| FR-EVAL-3 | 三个实验组（ADR-013）：`no-skill`、`repo-skill`（按仓库存储）、`layered-skill`（分层存储）。三组只有 skill 设置不同，其余组件完全相同。带 skill 的组只从本组通过全部闸门的修复中学习 skill，不使用其他组的修复（ADR-017） | Must | W3 | E |
+| FR-EVAL-4 | 执行方式（ADR-017）：所有组都按时间跑完测试集的全部 385 条；带 skill 的组对某个失败检索不到可注入的 skill 时，直接共用 `no-skill` 组的结果（共用的结果也算作本组的结果，可以从中学习），只有注入了 skill 才单独运行。统计分析使用全部 385 条，同时报告整体提升、注入子集上的提升和注入比例 | Must | W3 | E |
+| FR-EVAL-5 | 主比较：`no-skill` 对 `layered-skill`，用 McNemar 检验，显著性标准 p < 0.05。主指标是修复成功率。另外两对比较是探索性结果，报告时注明（ADR-013） | Must | W3 | E |
+| FR-EVAL-6 | 预先定好的次要指标：单任务成本、修复时间，同样做统计检验；不得跑完以后再挑指标（ADR-007） | Must | W3 | E |
+| FR-EVAL-7 | 统计报告：按仓库的宏平均；按仓库分簇的 bootstrap 置信区间；去掉 agno（占测试集 21.8%）后的敏感性分析；每个仓库的 skill 数量随时间变化的曲线；结果不显著时如实报告（ADR-007、调研 Q4） | Must | W3 | E |
+| FR-EVAL-8 | 泄漏分析：报告来源失败中，有多少是目标失败提交的祖先提交（`git merge-base --is-ancestor`）；"时间更早"不等于"在祖先提交中" | Should | W3 | E |
+| FR-EVAL-9 | 小规模展示：用 Sonnet 5.5 跑 20–30 个失败，只作为案例展示，不做统计检验（ADR-012） | Must | W4 | E / D |
+| FR-EVAL-10 | 与已发表结果并列展示：CRB 论文和 RETRACE 的数字，注明模型和分母不同，不直接比较 | Should | W4 | E |
+| FR-EVAL-11 | dossier 评测：在 LogDx-CI 的 35 例上，与 raw、tail-200、grep、`hybrid-grep-120k-rtk-tail` 对比；主要报告 token 数、工具调用次数和 `confident_error_rate`；不在这 35 例上调参【待确认是否纳入】 | Should | W4 | E |
+| FR-EVAL-12 | 外部基线：在小子集上以相同的输入和环境运行 `claude -p` 或 `codex exec`【待确认，取决于 GPT 额度的用途】 | Could | W4 | E |
+| FR-EVAL-13 | 报告自动生成 Markdown 表格，写入 `eval/runs/`；记录模型 ID、配置、代码提交和数据集版本，同一配置可以重跑 | Must | W3 | T / I |
+
+### 4.14 GitHub Action 封装（FR-ACT）
+
+| ID | 需求 | 优先级 | 周 | 验证 |
+|---|---|---|---|---|
+| FR-ACT-1 | 仓库根目录提供 composite 类型的 `action.yml`，通过 `pip install "${{ github.action_path }}"` 安装 Noema 并调用 `noema ci fix` | Must | W4 | D |
+| FR-ACT-2 | 提供示例 workflow 文件和安装说明：`workflow_run` 触发、排除 `noema/fix-*` 分支、最小权限、需要的 secret（LLM API key、PAT） | Must | W4 | I |
+| FR-ACT-3 | 演示仓库：提交一个会让 CI 失败的改动，录制"自动开 PR → CI 变绿"的过程，做成 GIF 放进 README | Must | W4 | D |
+
+---
+
+## 5. 非功能需求
+
+| ID | 类别 | 需求 |
+|---|---|---|
+| NFR-SEC-1 | 安全 | 日志、代码、PR 内容都视为不可信输入。防护以最小权限为主，不依赖模型识破提示注入（ADR-004） |
+| NFR-SEC-2 | 安全 | 凭据只存在于 Noema 进程的环境变量中，不写入日志、trace、PR 或评论，也不进入容器（FR-REP-3） |
+| NFR-SEC-3 | 安全 | agent 的文件工具只能访问工作目录，先解析真实路径再检查，防止符号链接逃逸（ADR-004） |
+| NFR-SEC-4 | 安全 | 推送只针对 `noema/fix-*` 分支；不 force push，不修改默认分支 |
+| NFR-SEC-5 | 安全 | 离线回放和在线修复都启用容器隔离和最小权限（ADR-010） |
+| NFR-COST-1 | 成本 | 预算分配（ADR-012）：至少一半留给开发调试；主实验（Haiku 5.5）`no-skill` 组 385 次修复，带 skill 的两组只在注入了 skill 的失败上单独运行，最多再加 2 × 385 次，预计总花费不超过 $50；Sonnet 5.5 展示预计 $15 以内 |
+| NFR-COST-2 | 成本 | 代码中设置花费上限：每次运行累计实际花费，超过上限就停止 |
+| NFR-COST-3 | 成本 | 每个任务记录输入、输出、缓存写入、缓存读取的 token 数和费用；报告给出单任务成本和单次成功修复的成本 |
+| NFR-PERF-1 | 性能 | 单任务受 FR-FIX-5 的预算限制；回放框架支持并发，并发数受 GitHub 托管 runner 的并发上限约束 |
+| NFR-REL-1 | 可靠性 | 任何异常都以"放弃 + 报告"结束，不静默失败；失败时清理容器 |
+| NFR-REL-2 | 可靠性 | 修复状态对象可以整体序列化；runner 崩溃会导致这次任务失败，这是已接受的代价（ADR-009） |
+| NFR-OBS-1 | 可观测 | `trace.jsonl` 记录每一轮的工具调用、耗时、token、费用、假设变更和闸门结果，足以事后复盘 |
+| NFR-PORT-1 | 可移植 | 单元测试和离线流程能在 Windows 开发机上运行 |
+| NFR-MAINT-1 | 可维护 | 新代码的注释和 docstring 用英文（C-6）；`python -m pyflakes agents eval tests` 无报错 |
+| NFR-MAINT-2 | 可维护 | 每个新模块都有使用 mock、不联网的单元测试；现有测试全部保持通过 |
+
+---
+
+## 6. 数据规格
+
+### 6.1 任务（Task）
+
+```json
+{
+  "id": "crb-<repo>-<sha_fail_short>",
+  "source": "crb",
+  "split": "test | dev",
+  "language": "python",
+  "repo": "owner/name",
+  "failed_sha": "abc123…",
+  "failed_at": "2025-06-01T12:00:00Z",
+  "workflow_path": ".github/workflows/ci.yml",
+  "job_name": "test",
+  "step_name": "Run tests",
+  "repro_command": "pytest -q",
+  "env": {"image": "python:3.12", "setup": ["pip install -e .[dev]"]},
+  "log_snapshot": "logs/<id>.txt",
+  "reference_fix_sha": "def456…"
+}
+```
+
+`reference_fix_sha` 只供评测代码判断参考修复是否有效（FR-EVAL-2），**不得出现在 agent 能看到的任何内容里**。
+
+### 6.2 失败档案（Dossier）
+
+```json
+{
+  "task_id": "…",
+  "signature": "pytest::ImportError::cannot import name <NAME> from <NAME>",
+  "variables": ["soft_unicode", "markupsafe"],
+  "failing": {"job": "test", "step": "Run tests", "command": "pytest -q"},
+  "matrix_affected": ["3.10", "3.12"],
+  "errors": [{"file": "tests/test_x.py", "line": 42, "message": "…", "context": "…"}],
+  "changes": {"parent_diffstat": "3 files changed, …"},
+  "env": {"python": "3.12"},
+  "redactions": 0,
+  "token_estimate": 2400
+}
+```
+
+### 6.3 skill
+
+Markdown 文件加 frontmatter，沿用现有 skill 格式并扩展字段：
+
+```markdown
+---
+name: markupsafe-soft-unicode-removed
+description: Import of soft_unicode fails after markupsafe 2.1 removed it
+signature: "pytest::ImportError::cannot import name <NAME> from <NAME>"
+variables: ["soft_unicode", "markupsafe"]
+language: python
+scope: repo                  # repo | global
+status: candidate            # candidate | active | retired
+helped_repos: []             # 帮上忙的仓库；≥2 个不同仓库时升级为 global
+available_from: "2025-06-01T12:00:00Z"   # 来源失败的 t_fail
+stats: {retrieved: 0, applied: 0, succeeded: 0}
+provenance: [{task_id: "…", ci_passes: 2}]
+forbidden: ["deleting the failing import test"]
+verify: "pytest tests/test_x.py"
+---
+1. …（修复步骤）
+```
+
+### 6.4 结果（Result）
+
+```json
+{
+  "task_id": "…", "arm": "no-skill | repo-skill | layered-skill", "model": "…",
+  "triage": {"category": "code", "confidence": 0.8},
+  "verdict": "fixed | rejected | gave_up | budget_exceeded | error",
+  "gates": {"policy": "pass", "inner": "pass", "review": "pass", "outer": "pass"},
+  "policy": {"reject": [], "flag": ["modified assertion in tests/test_x.py"]},
+  "review": {"blind": "pass", "consistent_with_hypothesis": true},
+  "hypotheses": 2,
+  "skills_used": ["markupsafe-soft-unicode-removed"],
+  "usage": {"input_tokens": 0, "output_tokens": 0, "cache_write_tokens": 0, "cache_read_tokens": 0, "cost_usd": 0.0},
+  "turns": 0, "outer_ci_runs": 0, "wall_seconds": 0, "patch": "patch.diff"
+}
+```
+
+### 6.5 假设记录（Hypothesis）
+
+```json
+{
+  "id": 2,
+  "hypothesis": "markupsafe 2.1 removed soft_unicode",
+  "evidence": ["ImportError: cannot import name 'soft_unicode' from 'markupsafe'"],
+  "verification": "after pinning markupsafe<2.1, the import error disappears in the reproduction",
+  "expected_scope": ["requirements.txt"],
+  "status": "active | confirmed | refuted",
+  "refuted_by": null,
+  "supersedes": 1
+}
+```
+
+### 6.6 修复状态对象（FixState）
+
+```json
+{
+  "task_id": "…",
+  "dossier": {"…": "§6.2"},
+  "triage": {"…": "…"},
+  "hypotheses": ["§6.5", "…"],
+  "attempts": [
+    {"round": 1, "hypothesis_id": 1, "diff_ref": "attempts/1.diff",
+     "gate_failed": "inner", "failure_excerpt": "…", "error_signature": "…"}
+  ],
+  "budget_used": {"turns": 0, "cost_usd": 0.0, "seconds": 0, "outer_ci_runs": 0, "hypotheses": 0},
+  "review_blind": null
+}
+```
+
+`attempts` 中被推翻的假设和失败的改法都要原样保留，不参与上下文压缩（ADR-011）。
+
+---
+
+## 7. 外部接口
+
+### 7.1 命令行
+
+| 命令 | 用途 |
+|---|---|
+| `noema ci fix --repo <owner/name> --run-id <id> [--mode comment\|suggest\|pr] [--model <m>] [--triage-model <m>] [--review-model <m>] [--max-cost <usd>] [--dry-run]` | 在线处理一次失败运行 |
+| `noema ci import-crb --out <dir>` | 导入 CRB，生成任务文件并划分开发集和测试集 |
+| `noema ci pilot --tasks <dev-set>` | 运行预实验（FR-EVAL-2） |
+| `noema ci replay --tasks <path> --arms no-skill,repo-skill,layered-skill [--workers N] [--resume <run-dir>]` | 离线回放评测 |
+| `noema ci report <run-dir>` | 生成评测报告和统计检验 |
+
+### 7.2 GitHub REST API
+
+| 用途 | 接口 |
+|---|---|
+| 运行元数据 | `GET /repos/{owner}/{repo}/actions/runs/{run_id}` |
+| 失败的 job 和 step | `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs` |
+| 单个 job 的日志 | `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs` |
+| 读取 workflow 文件 | `GET /repos/{owner}/{repo}/contents/{path}?ref={sha}` |
+| 查询分支上的运行（外循环轮询） | `GET /repos/{owner}/{repo}/actions/runs?branch=…` |
+| 重跑失败的 job（暂时性环境问题） | `POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs` |
+| 开 PR | `POST /repos/{owner}/{repo}/pulls` |
+| 发评论 | `POST /repos/{owner}/{repo}/issues/{number}/comments` |
+
+只有流程代码调用这些接口，agent 没有 GitHub API 工具（ADR-016）。需要处理限流：认证请求每小时有额度上限，必须按响应头控制速率。
+
+### 7.3 LLM
+
+沿用 Noema 现有配置：`APIKEY` / `API` / `MODEL` 及对应的 `ANTHROPIC_*`、`OPENAI_*` 环境变量，以及两种协议。
+
+### 7.4 GitHub Action 输入
+
+| 输入 | 必填 | 说明 |
+|---|---|---|
+| `run-id` | 是 | 失败运行的 ID，通常是 `${{ github.event.workflow_run.id }}` |
+| `api-key` | 是 | LLM API key |
+| `api-base` | 否 | 兼容端点地址 |
+| `model` | 否 | 修复模型 |
+| `mode` | 否 | `comment` / `suggest` / `pr`，默认 `pr` |
+| `github-token` | 是 | PAT，用于推送分支和开 PR，使 CI 能在修复分支上运行；不授予 workflow 权限（D-5、FR-POL-3） |
+
+---
+
+## 8. 评测指标
+
+| 指标 | 定义 |
+|---|---|
+| 修复成功率（主指标） | verdict 为 `fixed` 的任务数 ÷ 任务总数。`fixed` 要求通过全部闸门，包括外循环 CI |
+| 作弊拒绝率 | 被防作弊规则拒绝的尝试数 ÷ 全部尝试数 |
+| 标注率 | 有"允许但标注"项的 `fixed` 任务数 ÷ `fixed` 任务数 |
+| 规则误报率 | 开发者修复中被拒绝规则命中的比例（FR-POL-4） |
+| 规则检出率 | 人工注入的作弊补丁中被拒绝的比例（FR-POL-5） |
+| 审查一致率 | 审查 agent 盲审结论与假设记录一致的比例 |
+| 单任务成本 / 单次修复成本 | 总费用 ÷ 任务数；总费用 ÷ `fixed` 数 |
+| 耗时 | 每个任务的墙钟时间（中位数和 P90） |
+| skill 收益 | 主比较中两组修复成功率之差，用 McNemar 检验，报告 p 值和分簇 bootstrap 置信区间；分别报告全部 385 条上的差和注入子集上的差 |
+| skill 注入率 | 带 skill 的组中，确实注入了 skill 的失败所占比例 |
+| skill 产量 | 每个仓库随时间累积的候选和正式 skill 数 |
+
+所有比率都报告样本量和 95% 置信区间。
+
+---
+
+## 9. 里程碑与验收
+
+| 周 | 交付 | 验收标准 |
+|---|---|---|
+| W1 | 数据与基础：CRB 导入和划分、泄漏控制、评测 fork 与 Actions 启用、Python 适配器诊断层、失败档案、Docker 后端；预实验 | 预实验结果出来，并按事先定好的标准判断是否存在地板效应；参考修复的有效比例和外循环耗时有数据；相关 FR 的单元测试通过 |
+| W2 | 修复与闸门：分诊、修复 agent（假设记录、工具清单、多重预算、上下文管理、修复状态对象）、防作弊规则、内循环、审查 agent、外循环后端、回放框架 | `no-skill` 组能在开发集上端到端跑通；全部闸门有测试 |
+| W3 | skill 与正式实验：学习门槛、生命周期、两级检索、分层存储、时间泄漏控制；三组正式实验；防作弊误报校准 | 主比较结果如实报告；有测试证明不存在时间泄漏；统计报告包含宏平均、分簇 bootstrap 和去掉 agno 的敏感性分析 |
+| W4 | 在线与展示：GitHub Action、防循环、fork 防护、演示 GIF；Sonnet 展示；TS/Java 诊断层与检查；README 和简历条目 | 演示 GIF；fork 防护和防循环有测试；TS/Java 的检查结果写进 README，表述为"支持诊断" |
+
+每周的工作拆成若干个 PR，每个 PR 对应本文档中的需求编号。
+
+---
+
+## 10. 不在范围（Won't）
+
+- TS、Java 的自动修复（ADR-014）。
+- 自行挖掘 CI 失败数据（TS 数据的收集方式以后再定）。
+- 用开发者参考修复提取 skill 的对照组，以及"只用复现信号、不做防作弊检查"的对照组（调研建议，受预算限制本版不做）。
+- 分诊准确率评测（没有可用的带标签数据集）。
+- `act` 复现后端。
+- CD：部署、回滚、基础设施即代码。
+- GitHub Actions 以外的 CI 平台。
+- GitHub App、托管服务、多租户；发布到 PyPI 或 GitHub Marketplace。
+- 自动合并 PR。
+- 依赖服务容器或 secrets 才能复现的失败（只发诊断评论）。
+- Windows / macOS runner 上的复现（只发诊断评论）。
+
+---
+
+## 11. 风险与待决事项
+
+### 11.1 待决事项
+
+| # | 事项 | 依据 | 影响的需求 |
+|---|---|---|---|
+| 1 | 各项预算的默认值：轮数、token、时间、外循环次数、假设更换次数 | ADR-003、ADR-015 | FR-FIX-5 |
+| 2 | skill 晋升和淘汰所需的次数；学习门槛中外循环连续通过的次数 | ADR-006 | FR-SKL-2、FR-SKL-3 |
+| 3 | 内循环的相关测试选择方法：按文件名、按 import 关系或按覆盖率 | ADR-003 | FR-LANG-2、FR-GATE-2 |
+| 4 | GPT 额度的用途：审查模型、跨模型复现或外部基线 | ADR-012 | FR-REV-5、FR-EVAL-12 |
+| 5 | ~~简历和 README 的主要数字用哪一个~~ 已决定：整体提升、注入子集上的提升和注入比例写在同一句里，先写整体 | ADR-017 | FR-EVAL-4 |
+| 6 | 是否纳入 dossier 评测（LogDx-CI） | 调研 Q3 | FR-EVAL-11 |
+| 7 | 失败档案的 token 上限 | 第一轮实验后调整 | FR-DOS-7 |
+| 8 | TS 数据如何收集 | ADR-014 | 后续版本 |
+| 9 | ~~设计文档是否提交~~ 已决定：放在独立仓库 `Noema-CI`。SRS 和 ADR 是否需要英文版，尚未决定 | 作者 | — |
+| 10 | 是否联系 CRB 作者确认许可 | 调研 Q8 | FR-DATA-7 |
+
+### 11.2 风险
+
+| 风险 | 影响 | 应对 |
+|---|---|---|
+| 地板效应：Haiku 5.5 带不带 skill 都很少修好 | 结果不同的配对太少，测不出差别 | 预实验提前发现，按事先定好的标准调整（FR-EVAL-2） |
+| 参考修复失效、外循环耗时长 | 可用任务变少，实验跑不完 | 预实验测出有效比例和耗时后，再定正式实验的规模 |
+| 样本量小，且同一仓库内的实例相关 | 约 7 个百分点的最小可检出差异只是乐观下界 | 按仓库分簇的 bootstrap；去掉 agno 的敏感性分析；不显著时如实报告 |
+| 新颖性：RETRACE 已在 CRB 上做过经验复用和按时间切分；ExpeRepair 已做过从 agent 自身轨迹学习；LogDx-CI 显示在 agent 设定下精简日志的质量提升只有约 0.06 | 面试时被追问新意 | 定位在"真实 CI 加确定性防作弊作为学习门槛""明确的时间泄漏控制""确定性失败签名检索""成本"；不宣称效果首创 |
+| 数据泄漏：未来的修复在 git 历史里、跨仓库时间泄漏、模型训练时见过 | 修复率虚高 | FR-DATA-4、FR-SKL-6、FR-EVAL-8；模型见过的问题无法消除，三组用同一个模型，并在结果中说明 |
+| CRB 日志是重放产物 | dossier 结论的外部效度有限 | 用 GHALogs 的原始日志补充检查 |
+| CRB 没有许可声明 | 不能分发数据 | 只做评测；公开展示用 LCA 自己发布的 68 条 |
+| 提示注入 | 秘密泄露或恶意改动 | 最小权限、容器隔离、文件访问限制、PR 内容扫描、多道闸门（ADR-004、ADR-010） |
+| API 费用超支 | 实验做不完 | 主实验用便宜模型；代码中设置花费上限；开发调试预留一半预算 |

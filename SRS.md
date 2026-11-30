@@ -17,6 +17,7 @@
 | 0.2.1 | 2026-11-30 | 实施开始后的第 1 批决定：预实验①（地板效应）移到 W2 末，W1 只做预实验②；评测 fork 放在专用的 GitHub 组织；离线评测由流程代码覆盖成 CRB 的标准化 workflow，因此离线评测用的 token 需要 workflow 权限（在线模式不变）；判断参考修复是否有效时使用 CRB 的 `diff` 列。 |
 | 0.2.2 | 2026-11-30 | 回放实验改在 WSL2 Ubuntu 中运行（§2.4、NFR-PORT-1），原因是 CRB 中有大量任务含符号链接，Windows 上无法如实检出。 |
 | 0.2.3 | 2026-11-30 | 参考修复改为以修复提交为主、`diff` 列为对照（A-4、FR-EVAL-2、§6.1），原因是预检中 `diff` 列有三分之一无法原样应用；预实验②加跑不带修复的基线。 |
+| 0.2.4 | 2026-11-30 | 离线评测把 `ubuntu-latest` 固定为数据集录制时的 `ubuntu-24.04`（FR-REP-7），原因是 runner 镜像在数据集制作之后升级，部分任务因此无法重现原来的失败。 |
 
 ---
 
@@ -237,7 +238,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | FR-REP-4 | 容器网络与 agent 网络分开管理：容器只允许访问包仓库（PyPI 等），或只在安装依赖阶段联网（ADR-004） | Must | W2 | T |
 | FR-REP-5 | 修复前复现：在容器中运行复现命令，确认失败稳定出现后才进入修复（ADR-001） | Must | W2 | T |
 | FR-REP-6 | 外循环后端（离线）：把修复推送到评测 fork 的专用分支，在 GitHub 托管 runner 上运行原 workflow 并轮询结果；提供批量为 fork 启用 Actions 的脚本或检查清单 | Must | W2 | T / I |
-| FR-REP-7 | 离线评测的 workflow：按 CRB 官方做法，推送前由**流程代码**（不是 agent）在 agent 的改动之后，用数据集中的标准化 workflow 覆盖仓库里的 workflow（改为 `on: push`，删除其余 workflow）。因此离线评测用的 token 需要 workflow 权限，且只能访问评测组织。agent 仍然不能修改 workflow（FR-FIX-2、FR-POL-1）。每次外循环使用唯一的分支名，不 force push | Must | W1 | T |
+| FR-REP-7 | 离线评测的 workflow：按 CRB 官方做法，推送前由**流程代码**（不是 agent）在 agent 的改动之后，用数据集中的标准化 workflow 覆盖仓库里的 workflow（改为 `on: push`，删除其余 workflow），并把 `runs-on` 中的 `ubuntu-latest` 替换为 `ubuntu-24.04`。替换的原因是 `ubuntu-latest` 会随时间指向不同的镜像：数据集录制时（2026 年 6–8 月）它指向 24.04，后来改为指向 26.04，而 26.04 上没有 Python 3.8/3.9，开发集中约 36% 的任务会因此无法重现原来的失败。显式写明的其他镜像保持不变，每条结果记录实际使用的镜像。因此离线评测用的 token 需要 workflow 权限，且只能访问评测组织。agent 仍然不能修改 workflow（FR-FIX-2、FR-POL-1）。每次外循环使用唯一的分支名，不 force push | Must | W1 | T |
 
 ### 4.5 分诊（FR-TRI）
 

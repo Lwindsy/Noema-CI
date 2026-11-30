@@ -14,6 +14,7 @@
 |---|---|---|
 | 0.1 | 2026-11-28 | 初稿：范围、功能与非功能需求、数据与接口规格、里程碑。 |
 | 0.2 | 2026-11-30 | 按 `decisions.md` 的 16 条决策和调研结论重写。主要变化：Python 完整实现，TS/Java 只做诊断；分诊改为级联；防作弊规则分级；新增审查 agent、按假设工作的修复方式和工具清单；skill 分层存储；实验改为三组配对、主实验用 Haiku 5.5；数据集定为 CI-Repair-Bench；补充泄漏控制和统计报告要求。 |
+| 0.2.1 | 2026-11-30 | 实施开始后的第 1 批决定：预实验①（地板效应）移到 W2 末，W1 只做预实验②；评测 fork 放在专用的 GitHub 组织；离线评测由流程代码覆盖成 CRB 的标准化 workflow，因此离线评测用的 token 需要 workflow 权限（在线模式不变）；判断参考修复是否有效时使用 CRB 的 `diff` 列。 |
 
 ---
 
@@ -162,7 +163,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | A-1 | 可以通过 GitHub REST API 和 token 读取公开仓库的运行记录和日志 |
 | A-2 | 开发机和评测环境可以使用 Docker |
 | A-3 | 评测用 fork 仓库是公开仓库，GitHub 托管 runner 免费；fork 默认不运行 workflow，需要逐个启用 Actions |
-| A-4 | CI-Repair-Bench（CRB）的参考修复在今天仍有相当比例可以通过 CI；具体比例由预实验测出（FR-EVAL-2） |
+| A-4 | CI-Repair-Bench（CRB）的参考修复在今天仍有相当比例可以通过 CI；具体比例由预实验②测出（FR-EVAL-2）。参考修复按 CRB 官方做法，把数据集的 `diff` 列应用到失败提交上 |
 | A-5 | CRB 没有许可声明，只用于评测，不再分发数据和派生日志 |
 | A-6 | CRB 的日志是 2026 年按标准化 workflow 重放生成的，不是原始运行日志 |
 
@@ -178,7 +179,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | D-2 | **复现后端**：内循环用 Docker；外循环用 GitHub 托管 runner（离线时在评测 fork 上运行）。第一版不使用 `act`：它的 workflow 兼容性有限，最接近官方的镜像超过 18GB | 调研 Q7 | 已定 |
 | D-3 | **数据集**：主数据为 CRB；TS/Java 的检查用 GHALogs 原始日志和 Multi-SWE-bench、SWE-PolyBench 的补丁；dossier 评测可用 LogDx-CI；第一版不自行挖掘 | ADR-014、调研 §1 | 已定 |
 | D-4 | **交付方式**：修复以 PR 形式交付，由人合并；任何情况下都不自动合并 | ADR-001 | 已定 |
-| D-5 | **推送用的 token**：`GITHUB_TOKEN` 推送的提交不会触发新的 workflow，所以用用户提供的 PAT 推送分支和开 PR；防循环的责任因此由 Noema CI 承担 | ADR-009 | 已定 |
+| D-5 | **推送用的 token**：`GITHUB_TOKEN` 推送的提交不会触发新的 workflow，所以用用户提供的 PAT 推送分支和开 PR；防循环的责任因此由 Noema CI 承担。在线模式的 token 不授予 workflow 权限；离线评测例外，见 FR-REP-7 | ADR-009 | 已定 |
 | D-6 | **skill 存储**：在线时按仓库存储，以 PR 形式写入目标仓库的 `.noema/skills/`；离线实验采用分层存储，每个实验组使用独立的 skill 目录 | ADR-006、ADR-013 | 已定 |
 | D-7 | **模型**：主实验用 Claude Haiku 5.5；小规模案例展示用 Claude Sonnet 5.5；GPT 额度的用途待定 | ADR-012 | 部分已定 |
 
@@ -234,6 +235,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | FR-REP-4 | 容器网络与 agent 网络分开管理：容器只允许访问包仓库（PyPI 等），或只在安装依赖阶段联网（ADR-004） | Must | W2 | T |
 | FR-REP-5 | 修复前复现：在容器中运行复现命令，确认失败稳定出现后才进入修复（ADR-001） | Must | W2 | T |
 | FR-REP-6 | 外循环后端（离线）：把修复推送到评测 fork 的专用分支，在 GitHub 托管 runner 上运行原 workflow 并轮询结果；提供批量为 fork 启用 Actions 的脚本或检查清单 | Must | W2 | T / I |
+| FR-REP-7 | 离线评测的 workflow：按 CRB 官方做法，推送前由**流程代码**（不是 agent）在 agent 的改动之后，用数据集中的标准化 workflow 覆盖仓库里的 workflow（改为 `on: push`，删除其余 workflow）。因此离线评测用的 token 需要 workflow 权限，且只能访问评测组织。agent 仍然不能修改 workflow（FR-FIX-2、FR-POL-1）。每次外循环使用唯一的分支名，不 force push | Must | W1 | T |
 
 ### 4.5 分诊（FR-TRI）
 
@@ -276,7 +278,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 |---|---|---|---|---|
 | FR-POL-1 | **拒绝**：删除测试文件或测试用例；新增 skip / xfail / disable 写法（适配器的 `cheat_patterns`）；修改 `.github/workflows/` 下的文件（ADR-002） | Must | W2 | T |
 | FR-POL-2 | **允许但标注**：修改测试期望值；修改测试或 lint 配置；新增 lint 抑制注释（`# noqa`、`# type: ignore` 等）。在 PR 中醒目标注，并写明理由，由人审查（ADR-002） | Must | W2 | T |
-| FR-POL-3 | 需要修改 workflow 的修复：只在 PR 描述中写出建议，由人修改。推送用的 token 不授予 workflow 权限（ADR-002） | Must | W4 | I |
+| FR-POL-3 | 需要修改 workflow 的修复：只在 PR 描述中写出建议，由人修改。在线模式推送用的 token 不授予 workflow 权限（ADR-002）。离线评测例外，见 FR-REP-7 | Must | W4 | I |
 | FR-POL-4 | 误报校准：把规则应用到 CRB 的 565 条开发者修复上，报告每条规则的命中率。调研中的参考值：修改测试 57.3%、lint 抑制 18.8%、lint / 测试配置 15.0%、skip / xfail 5.7%、修改 workflow 2.5%。后两项会被拒绝，这就是拒绝规则误伤正当修复的比例 | Must | W3 | E |
 | FR-POL-5 | 检出率：构造人工注入的作弊补丁，报告规则的检出率 | Should | W4 | E |
 | FR-POL-6 | fork 防护：fork 触发的失败不检出、不执行其代码，不开 PR；只调用一次不带工具的模型生成诊断，由 workflow 代码发布评论，并注明是自动生成的（ADR-010） | Must | W4 | T |
@@ -325,7 +327,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | FR-DATA-2 | CRB 导入器：把 CRB 的 565 行转换成任务格式；按 `repo_name` 统计每个仓库的实例数 | Must | W1 | T |
 | FR-DATA-3 | 划分（ADR-012、ADR-014）：**测试集**是每个仓库实例数 ≥6 的 19 个仓库，共 385 条；**开发集**是其余约 180 条。调 prompt、预实验只用开发集 | Must | W1 | T |
 | FR-DATA-4 | 代码层面的泄漏控制（ADR-007）：检出时只获取失败提交（必要时连同它的父提交），删除其他分支和 tag；agent 的沙箱不允许访问目标仓库在 GitHub 上的页面和 API | Must | W1 | T |
-| FR-DATA-5 | 评测 fork：为每个仓库准备评测用 fork，并启用 Actions（FR-REP-6） | Must | W1 | I |
+| FR-DATA-5 | 评测 fork：放在专用的 GitHub 组织中，不放个人账号。先只 fork 预实验②抽到的仓库，正式实验前再补齐；为 fork 启用 Actions（FR-REP-6）；fork 上不配置任何 secret | Must | W1 | I |
 | FR-DATA-6 | 许可干净的子集：使用 LCA 自己发布的 68 条（不是 CRB 中的同名 68 行），用于需要公开展示的结果 | Could | W4 | I |
 | FR-DATA-7 | 只发布任务 ID、统计结果和重建脚本，不再分发 CRB 的数据、日志或第三方仓库代码 | Must | W4 | I |
 | FR-DATA-8 | TS/Java 检查用数据：从 GHALogs 抽样失败日志；从 Multi-SWE-bench、SWE-PolyBench 抽样补丁（FR-LANG-5） | Should | W4 | I |
@@ -335,7 +337,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | ID | 需求 | 优先级 | 周 | 验证 |
 |---|---|---|---|---|
 | FR-EVAL-1 | 回放框架：每个任务使用独立的工作区和容器；支持并发 worker 和断点续跑；结构沿用 `eval/run_gaia.py`；按时间顺序处理同一实验组内的任务 | Must | W2 | T |
-| FR-EVAL-2 | 预实验（在开发集上）：① 用 Haiku 5.5、不带 skill 修 20 个失败，成功率低于 10%（不超过 2 个）则判定存在地板效应，需要调整方案；② 抽样检查参考修复今天能否通过 CI，并测量每次外循环的耗时。判断标准在跑之前就固定（ADR-012） | Must | W1 | E |
+| FR-EVAL-2 | 预实验（在开发集上）：① 用正式的 `no-skill` 流水线、Haiku 5.5 修 20 个失败，成功率低于 10%（不超过 2 个）则判定存在地板效应，需要调整方案，W2 末进行；② 抽样检查参考修复（数据集的 `diff` 列）今天能否通过 CI，并测量每次外循环的耗时，W1 进行。判断标准在跑之前就固定（ADR-012） | Must | W1–W2 | E |
 | FR-EVAL-3 | 三个实验组（ADR-013）：`no-skill`、`repo-skill`（按仓库存储）、`layered-skill`（分层存储）。三组只有 skill 设置不同，其余组件完全相同。带 skill 的组只从本组通过全部闸门的修复中学习 skill，不使用其他组的修复（ADR-017） | Must | W3 | E |
 | FR-EVAL-4 | 执行方式（ADR-017）：所有组都按时间跑完测试集的全部 385 条；带 skill 的组对某个失败检索不到可注入的 skill 时，直接共用 `no-skill` 组的结果（共用的结果也算作本组的结果，可以从中学习），只有注入了 skill 才单独运行。统计分析使用全部 385 条，同时报告整体提升、注入子集上的提升和注入比例 | Must | W3 | E |
 | FR-EVAL-5 | 主比较：`no-skill` 对 `layered-skill`，用 McNemar 检验，显著性标准 p < 0.05。主指标是修复成功率。另外两对比较是探索性结果，报告时注明（ADR-013） | Must | W3 | E |
@@ -403,7 +405,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 }
 ```
 
-`reference_fix_sha` 只供评测代码判断参考修复是否有效（FR-EVAL-2），**不得出现在 agent 能看到的任何内容里**。
+`reference_fix_sha` 只作为记录保留，评测不使用：判断参考修复是否有效时，按 CRB 官方做法使用数据集的 `diff` 列（FR-EVAL-2）。CRB 中有 347 行的 `sha_success` 是作者 2026 年重建的提交，不可靠。`reference_fix_sha` 和参考修复的 diff **都不得出现在 agent 能看到的任何内容里**。
 
 ### 6.2 失败档案（Dossier）
 
@@ -538,7 +540,7 @@ verify: "pytest tests/test_x.py"
 | `api-base` | 否 | 兼容端点地址 |
 | `model` | 否 | 修复模型 |
 | `mode` | 否 | `comment` / `suggest` / `pr`，默认 `pr` |
-| `github-token` | 是 | PAT，用于推送分支和开 PR，使 CI 能在修复分支上运行；不授予 workflow 权限（D-5、FR-POL-3） |
+| `github-token` | 是 | PAT，用于推送分支和开 PR，使 CI 能在修复分支上运行；不授予 workflow 权限（D-5、FR-POL-3）。离线评测另用一个只能访问评测组织的 token（FR-REP-7） |
 
 ---
 
@@ -566,8 +568,8 @@ verify: "pytest tests/test_x.py"
 
 | 周 | 交付 | 验收标准 |
 |---|---|---|
-| W1 | 数据与基础：CRB 导入和划分、泄漏控制、评测 fork 与 Actions 启用、Python 适配器诊断层、失败档案、Docker 后端；预实验 | 预实验结果出来，并按事先定好的标准判断是否存在地板效应；参考修复的有效比例和外循环耗时有数据；相关 FR 的单元测试通过 |
-| W2 | 修复与闸门：分诊、修复 agent（假设记录、工具清单、多重预算、上下文管理、修复状态对象）、防作弊规则、内循环、审查 agent、外循环后端、回放框架 | `no-skill` 组能在开发集上端到端跑通；全部闸门有测试 |
+| W1 | 数据与基础：CRB 导入和划分、泄漏控制、评测 fork 与 Actions 启用、Python 适配器诊断层、失败档案、Docker 后端；预实验② | 参考修复的有效比例和外循环耗时有数据；地板效应的判断标准已固定；相关 FR 的单元测试通过 |
+| W2 | 修复与闸门：分诊、修复 agent（假设记录、工具清单、多重预算、上下文管理、修复状态对象）、防作弊规则、内循环、审查 agent、外循环后端、回放框架 | `no-skill` 组能在开发集上端到端跑通；全部闸门有测试；预实验①完成，并按事先定好的标准判断是否存在地板效应 |
 | W3 | skill 与正式实验：学习门槛、生命周期、两级检索、分层存储、时间泄漏控制；三组正式实验；防作弊误报校准 | 主比较结果如实报告；有测试证明不存在时间泄漏；统计报告包含宏平均、分簇 bootstrap 和去掉 agno 的敏感性分析 |
 | W4 | 在线与展示：GitHub Action、防循环、fork 防护、演示 GIF；Sonnet 展示；TS/Java 诊断层与检查；README 和简历条目 | 演示 GIF；fork 防护和防循环有测试；TS/Java 的检查结果写进 README，表述为"支持诊断" |
 

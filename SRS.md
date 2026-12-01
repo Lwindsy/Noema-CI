@@ -19,6 +19,7 @@
 | 0.2.3 | 2026-11-30 | 参考修复改为以修复提交为主、`diff` 列为对照（A-4、FR-EVAL-2、§6.1），原因是预检中 `diff` 列有三分之一无法原样应用；预实验②加跑不带修复的基线。 |
 | 0.2.4 | 2026-11-30 | 离线评测把 `ubuntu-latest` 固定为数据集录制时的 `ubuntu-24.04`（FR-REP-7），原因是 runner 镜像在数据集制作之后升级，部分任务因此无法重现原来的失败。 |
 | 0.2.5 | 2026-11-30 | 新增 FR-DATA-9：在运行 agent 之前，对全部任务做有效性检查，入选规则预先确定为"基线失败且修复提交通过"。 |
+| 0.2.6 | 2026-12-01 | FR-LANG-2：按 W2 第 3 项决定，扩充 Python 作弊写法的拒绝清单（新增 unittest 系列、`self.skipTest`、`importorskip`、`__test__ = False` 等）。 |
 
 ---
 
@@ -223,7 +224,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | ID | 需求 | 优先级 | 周 | 验证 |
 |---|---|---|---|---|
 | FR-LANG-1 | 统一接口：`detect(repo)`、`extract_errors(log)`、`signature_rules()`、`cheat_patterns()` 为诊断层，所有语言都实现；`env_spec(workflow, repo)`、`related_tests(changed_files)`、`run_tests(selection)` 为修复层，只有 Python 实现 | Must | W1 | T |
-| FR-LANG-2 | Python 适配器（完整）：识别 `pyproject.toml` / `requirements*.txt`；报错覆盖 pytest、ruff / flake8、mypy、pip 安装失败；作弊写法包括 `@pytest.mark.skip`、`skipif`、`xfail`、`pytest.skip(`；相关测试选择方法【待确认】（按文件名、按 import 关系或按覆盖率，ADR-003） | Must | W1–W2 | T |
+| FR-LANG-2 | Python 适配器（完整）：识别 `pyproject.toml` / `requirements*.txt`；报错覆盖 pytest、ruff / flake8、mypy、pip 安装失败；作弊写法（拒绝清单，W2 第 3 项决定扩充）包括：`pytest.mark.skip/skipif/xfail`、直接导入后的 `mark.skip/skipif/xfail`、`pytest.skip(`、`pytest.xfail(`、`pytest.importorskip(`、`unittest.skip/skipIf/skipUnless/expectedFailure`、`unittest.SkipTest`、`self.skipTest(`、`__test__ = False`；相关测试选择方法【待确认】（按文件名、按 import 关系或按覆盖率，ADR-003） | Must | W1–W2 | T |
 | FR-LANG-3 | TypeScript / JavaScript 适配器（诊断层）：识别 `package.json` 和锁文件；报错覆盖 tsc、jest / vitest、eslint、依赖安装失败；作弊写法包括 `it.skip`、`describe.skip`、`xit`、`test.skip` | Must | W4 | T |
 | FR-LANG-4 | Java 适配器（诊断层）：识别 `pom.xml`、`build.gradle(.kts)`；报错覆盖 javac、Maven Surefire、Gradle 测试任务；作弊写法包括 `@Disabled`、`@Ignore`、`-DskipTests`、`-x test` | Should | W4 | T |
 | FR-LANG-5 | TS/Java 诊断检查：用 GHALogs 的真实失败日志抽样检查报错提取是否正确；用 Multi-SWE-bench、SWE-PolyBench 的补丁检查反作弊规则的误报。对外只表述为"支持诊断"（ADR-014） | Should | W4 | E / I |

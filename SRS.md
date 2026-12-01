@@ -21,7 +21,7 @@
 | 0.2.5 | 2026-11-30 | 新增 FR-DATA-9：在运行 agent 之前，对全部任务做有效性检查，入选规则预先确定为"基线失败且修复提交通过"。 |
 | 0.2.6 | 2026-12-01 | FR-LANG-2：按 W2 第 3 项决定，扩充 Python 作弊写法的拒绝清单（新增 unittest 系列、`self.skipTest`、`importorskip`、`__test__ = False` 等）。 |
 | 0.2.7 | 2026-12-01 | §6.1：任务格式增加从 workflow 推出的本地复现环境字段（`setup` 改为对象数组，新增 `repro_env`、`repro_working_directory`、`pypi_wayback`、`blockers`、`notes`）。 |
-| 0.2.8 | 2026-12-01 | 同步 W2 的用户决定和任务 23 的实现规则：单题预算默认值（FR-FIX-5）；容器只在准备阶段联网，必要时经 PyPI 回放代理（FR-REP-4）；"已复现"的判定，以及离线实验中本地复现不了时照常修复（FR-REP-5）；相关测试的选择方法、相关测试跑不起来和改了依赖文件时内循环的处理（FR-GATE-2）；离线实验中分诊只记录、不拦截（FR-TRI-4）；没有评测 fork 的任务不进入修复（FR-EVAL-1）；预实验①的抽样偏差与事先规定的重抽规则（FR-EVAL-2）；新增跨模型复现（FR-EVAL-14）；11.1 第 1、3、4 项已决定。 |
+| 0.2.8 | 2026-12-01 | 同步 W2 的用户决定和任务 23 的实现规则：单题预算默认值（FR-FIX-5）；容器只在准备阶段联网，必要时经 PyPI 回放代理（FR-REP-4）；"已复现"的判定，以及离线实验中本地复现不了时照常修复（FR-REP-5）；相关测试的选择方法、相关测试跑不起来和改了依赖文件时内循环的处理（FR-GATE-2）；离线实验中分诊只记录、不拦截（FR-TRI-4）；没有评测 fork 的任务不进入修复（FR-EVAL-1）；预实验①的抽样偏差与事先规定的重抽规则（FR-EVAL-2）；新增跨模型复现（FR-EVAL-14，Must）；11.1 第 1、3、4 项已决定。 |
 
 ---
 
@@ -357,7 +357,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | FR-EVAL-11 | dossier 评测：在 LogDx-CI 的 35 例上，与 raw、tail-200、grep、`hybrid-grep-120k-rtk-tail` 对比；主要报告 token 数、工具调用次数和 `confident_error_rate`；不在这 35 例上调参【待确认是否纳入】 | Should | W4 | E |
 | FR-EVAL-12 | 外部基线：在小子集上以相同的输入和环境运行 `claude -p` 或 `codex exec`【待确认，取决于 GPT 额度的用途】 | Could | W4 | E |
 | FR-EVAL-13 | 报告自动生成 Markdown 表格，写入 `eval/runs/`；记录模型 ID、配置、代码提交和数据集版本，同一配置可以重跑 | Must | W3 | T / I |
-| FR-EVAL-14 | 跨模型复现：用一个价位与 Haiku 5.5 相近的 GPT 模型（目前定为 `gpt-6-luna`）在同一批可用任务上重跑主比较（`no-skill` 对 `layered-skill`），检验结论换了模型家族后是否仍然成立；W3 时间紧时可以缩小规模或推迟到 W4（ADR-012，11.1 第 4 项） | Should | W3 | E |
+| FR-EVAL-14 | 跨模型复现：用一个价位与 Haiku 5.5 相近的 GPT 模型（目前定为 `gpt-6-luna`）在同一批可用任务上重跑主比较（`no-skill` 对 `layered-skill`），检验结论换了模型家族后是否仍然成立；W3 时间紧时可以缩小规模或推迟到 W4（ADR-012，11.1 第 4 项） | Must | W3 | E |
 
 ### 4.14 GitHub Action 封装（FR-ACT）
 

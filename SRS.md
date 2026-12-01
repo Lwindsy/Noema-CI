@@ -20,6 +20,7 @@
 | 0.2.4 | 2026-11-30 | 离线评测把 `ubuntu-latest` 固定为数据集录制时的 `ubuntu-24.04`（FR-REP-7），原因是 runner 镜像在数据集制作之后升级，部分任务因此无法重现原来的失败。 |
 | 0.2.5 | 2026-11-30 | 新增 FR-DATA-9：在运行 agent 之前，对全部任务做有效性检查，入选规则预先确定为"基线失败且修复提交通过"。 |
 | 0.2.6 | 2026-12-01 | FR-LANG-2：按 W2 第 3 项决定，扩充 Python 作弊写法的拒绝清单（新增 unittest 系列、`self.skipTest`、`importorskip`、`__test__ = False` 等）。 |
+| 0.2.7 | 2026-12-01 | §6.1：任务格式增加从 workflow 推出的本地复现环境字段（`setup` 改为对象数组，新增 `repro_env`、`repro_working_directory`、`pypi_wayback`、`blockers`、`notes`）。 |
 
 ---
 
@@ -405,13 +406,21 @@ CI 失败（workflow_run，防循环：ADR-009）
   "job_name": "test",
   "step_name": "Run tests",
   "repro_command": "pytest -q",
-  "env": {"image": "python:3.12", "setup": ["pip install -e .[dev]"]},
+  "env": {"image": "python:3.12",
+          "setup": [{"name": "Install", "run": "pip install -e .[dev]", "working_directory": null, "env": {}}]},
+  "repro_env": {},
+  "repro_working_directory": null,
+  "pypi_wayback": {"date": "2025-06-01"},
+  "blockers": [],
+  "notes": [],
   "log_snapshot": "logs/<id>.txt",
   "reference_fix_sha": "def456…"
 }
 ```
 
 判断参考修复是否有效时，以 `reference_fix_sha` 为主，数据集的 `diff` 列为对照（FR-EVAL-2）。原因：在 30 条开发集样本中，`diff` 原样能应用到失败提交上的只有 20 条（其余有补丁头行数错误、方向存反，或者修复跨了多个提交），而修复提交 30 条全部可用；`diff` 能应用的任务里，也有一部分与修复提交在源码上不一致（CRB 的 ground truth 是作者抽取的近似最小修复）。CRB 中有 347 行的 `sha_success` 是作者 2026 年重建的提交，它的**时间**不能用于时间顺序，内容可以作为参考修复。修复提交只在评测代码的临时目录中获取，用完即删。`reference_fix_sha` 和参考修复的 diff **都不得出现在 agent 能看到的任何内容里**。
+
+本地复现环境由代码从 workflow 推出（W2 任务 20）：`setup` 是按顺序执行的安装步骤，每一步包含 `name`、`run`、`working_directory`、`env`；`repro_env` 和 `repro_working_directory` 是复现命令的环境变量和工作目录；`pypi_wayback` 在 workflow 配置了 CRB 的 PyPI 回放代理时给出日期，安装阶段由流程代码临时启动按摘要固定的代理容器；`blockers` 列出无法在本地复现的原因（例如非 Linux runner、需要服务容器或 secrets、失败步骤是没有命令的 action）。`blockers` 非空的任务跳过内循环，由真实 CI 判定（W2 第 6 项决定）。开发集 180 条中有 81 条（45%）没有阻碍。
 
 ### 6.2 失败档案（Dossier）
 

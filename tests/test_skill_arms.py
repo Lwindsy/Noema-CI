@@ -18,9 +18,9 @@ from noema_ci.skills.replay_skills import _call as call_skill_model
 from noema_ci.skills.skill_learn import EXTRACTOR, MAINTAINER
 from noema_ci.skills.skill_retrieve import SELECTION_PROMPT
 from noema_ci.skills.skill_store import SkillStore
-from tests.ci.test_task_runner import configuration, local_task
-from tests.ci.test_workspace import task as make_task
 from tests.mock_llm import MockLLM
+from tests.test_task_runner import configuration, local_task
+from tests.test_workspace import task as make_task
 
 SKILLS = dict(
     base_run="base", top_k=5, max_selected=2, max_chars=2000, promote_after=1, retire_after=1, repo_identity="task"

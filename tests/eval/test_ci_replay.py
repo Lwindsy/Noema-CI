@@ -21,9 +21,9 @@ from noema_ci.repair import task_runner
 from noema_ci.repair.fix_flow import initial_result
 from noema_ci.repair.task_runner import finish_result, save
 from noema_ci.repro import docker
-from tests.ci.test_local_env import ARCHIVED, INNER, KEY, Backend
-from tests.ci.test_task_runner import configuration, local_task
-from tests.ci.test_workspace import task
+from tests.test_local_env import ARCHIVED, INNER, KEY, Backend
+from tests.test_task_runner import configuration, local_task
+from tests.test_workspace import task
 
 
 @pytest.fixture

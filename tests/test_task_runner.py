@@ -12,10 +12,10 @@ from noema_ci.experiment.replay_config import validate_config
 from noema_ci.github.github_api import DEFAULT_ORG
 from noema_ci.repair import task_runner as runner
 from noema_ci.repair.fix_state import BUDGET_KEYS
-from tests.ci.test_repair_session import call, finish
-from tests.ci.test_review import blind, compare
-from tests.ci.test_workspace import commit, git, task
 from tests.mock_llm import MockLLM
+from tests.test_repair_session import call, finish
+from tests.test_review import blind, compare
+from tests.test_workspace import commit, git, task
 
 
 def configuration():

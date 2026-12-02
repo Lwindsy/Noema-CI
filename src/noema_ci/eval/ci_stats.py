@@ -1,4 +1,4 @@
-"""Paired CI repair statistics. Run with python -m eval.ci_stats --help."""
+"""Paired CI repair statistics. Run with python -m noema_ci.eval.ci_stats --help."""
 
 import argparse
 import json

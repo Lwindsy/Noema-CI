@@ -191,11 +191,9 @@ def test_console_dispatch(tmp_path, monkeypatch, capsys, override, expected_exit
     monkeypatch.setattr(cli, "parquet_rows", reader)
     monkeypatch.setattr(cli, "cached_parquet", Mock(side_effect=AssertionError("unexpected download")))
     monkeypatch.setattr(
-        sys, "argv", ["noema", "ci", "import-crb", "--parquet", str(parquet), "--out", str(out), *override]
+        sys, "argv", ["noema-ci", "import-crb", "--parquet", str(parquet), "--out", str(out), *override]
     )
-    with pytest.raises(SystemExit) as result:
-        noema.main()
-    assert result.value.code == expected_exit
+    assert cli.main() == expected_exit
     reader.assert_called_once_with(parquet)
     stats = json.loads((out / "stats.json").read_text(encoding="utf-8"))
     assert stats["count_mismatches"]["test_repos"] == {"expected": 19, "actual": 0}
@@ -214,5 +212,5 @@ def test_original_cli_help(monkeypatch, capsys):
 def test_optional_dependency_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "pyarrow", None)
     monkeypatch.setitem(sys.modules, "pyarrow.parquet", None)
-    with pytest.raises(RuntimeError, match=r"pyarrow.*noema\[ci\]"):
+    with pytest.raises(RuntimeError, match=r"pyarrow.*noema-ci"):
         next(parquet_rows(Path("unused.parquet")))

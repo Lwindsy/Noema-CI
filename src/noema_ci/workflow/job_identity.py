@@ -23,7 +23,7 @@ def require_yaml():
     try:
         import yaml
     except ImportError as exc:
-        raise ValueError("Workflow job identity requires PyYAML. Install noema[ci].") from exc
+        raise ValueError("Workflow job identity requires PyYAML. Install noema-ci.") from exc
     return yaml
 
 

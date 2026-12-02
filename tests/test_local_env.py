@@ -14,9 +14,9 @@ from noema_ci.experiment.replay_config import validate_config
 from noema_ci.repair.task_runner import credential_cleaner
 from noema_ci.repro import Env
 from noema_ci.repro.docker import DEFAULT_IMAGE, cache_volume
-from tests.ci.test_repro_docker import docker_cli, make_probe_wheel, real_docker
-from tests.ci.test_task_runner import configuration
-from tests.ci.test_workspace import git, task
+from tests.test_repro_docker import docker_cli, make_probe_wheel, real_docker
+from tests.test_task_runner import configuration
+from tests.test_workspace import git, task
 
 KEY = "private-local-fixture-key"
 INNER = dict(kind="local", setup_timeout_seconds=45, command_timeout_seconds=15)

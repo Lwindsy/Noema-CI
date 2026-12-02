@@ -52,7 +52,7 @@ def parquet_rows(path: Path) -> Iterator[dict]:
     try:
         from pyarrow.parquet import ParquetFile
     except ImportError as exc:
-        raise RuntimeError("Reading parquet requires pyarrow. Install noema[ci].") from exc
+        raise RuntimeError("Reading parquet requires pyarrow. Install noema-ci.") from exc
     with ParquetFile(path) as parquet:
         for batch in parquet.iter_batches(batch_size=4):
             yield from batch.to_pylist()

@@ -827,7 +827,7 @@ def test_validity_cli_reports_missing_optional_yaml_before_reading_inputs(tmp_pa
     with pytest.raises(SystemExit) as exc:
         cli.main(args)
     assert exc.value.code == 1
-    assert "Install noema[ci]" in capsys.readouterr().err
+    assert "Install noema-ci" in capsys.readouterr().err
     assert not (tmp_path / "workspace").exists()
 
 

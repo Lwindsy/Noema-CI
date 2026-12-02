@@ -4,8 +4,8 @@ import math
 import re
 from urllib.parse import urlsplit
 
-from .fix_state import Budget
-from .github_api import ADMIN_ENV
+from ..github.github_api import ADMIN_ENV
+from ..repair.fix_state import Budget
 
 
 def _fields(data, required, optional=None):

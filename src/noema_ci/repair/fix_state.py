@@ -10,10 +10,10 @@ from decimal import Decimal
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from .fileio import atomic_write
-from .locks import directory_lock
-from .redact import redact_text
-from .worktree_diff import worktree_patch
+from ..environment.worktree_diff import worktree_patch
+from ..fileio import atomic_write
+from ..locks import directory_lock
+from ..redact import redact_text
 
 MAX_TEXT = 2000
 MAX_EVIDENCE = 20

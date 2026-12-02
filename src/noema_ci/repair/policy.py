@@ -3,7 +3,7 @@
 from collections import Counter
 from difflib import SequenceMatcher
 
-from .worktree_diff import changes
+from ..environment.worktree_diff import changes
 
 
 def _net_line(before, after, old_hits, new_hits):

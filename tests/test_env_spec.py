@@ -5,9 +5,15 @@ from types import SimpleNamespace
 import pytest
 
 from agents.ci.adapters import get_adapter
-from agents.ci.job_identity import REPLAY_EVENT, evaluate_condition, job_name_candidates, locate_failure, render_value
-from agents.ci.outer_loop import rewrite_trigger
+from agents.ci.experiment.outer_loop import rewrite_trigger
 from agents.ci.repro.docker import DEFAULT_IMAGE
+from agents.ci.workflow.job_identity import (
+    REPLAY_EVENT,
+    evaluate_condition,
+    job_name_candidates,
+    locate_failure,
+    render_value,
+)
 
 pytest.importorskip("yaml")
 adapter = get_adapter("python")

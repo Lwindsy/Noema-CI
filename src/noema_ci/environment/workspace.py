@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-from .task import Task
+from ..bench.task import Task
 
 DEFAULT_BRANCH = "failure"
 GIT_TIMEOUT = 120

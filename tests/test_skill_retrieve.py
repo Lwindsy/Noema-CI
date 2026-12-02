@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from agents.ci.skill_retrieve import retrieve_skills
-from agents.ci.skill_store import Skill, SkillStore
+from agents.ci.skills.skill_retrieve import retrieve_skills
+from agents.ci.skills.skill_store import Skill, SkillStore
 
 REPOS = ["org/a", "org/b", "org/c"]
 SIGNATURE = "pytest::ImportError::cannot import <NAME>"

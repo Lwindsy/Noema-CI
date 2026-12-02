@@ -8,12 +8,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from agents.ci import cli, eval_forks, job_identity, outer_loop, pilot, validity
-from agents.ci.github_api import APIError, GitHubAPI
-from agents.ci.job_identity import job_name_candidates
-from agents.ci.tag_diagnostics import failed_tag_steps
-from agents.ci.task import Task, write_tasks
-from agents.ci.workspace import WorkspaceError
+from agents.ci import cli
+from agents.ci.bench.task import Task, write_tasks
+from agents.ci.environment.workspace import WorkspaceError
+from agents.ci.experiment import outer_loop, pilot, validity
+from agents.ci.github import eval_forks
+from agents.ci.github.github_api import APIError, GitHubAPI
+from agents.ci.workflow import job_identity
+from agents.ci.workflow.job_identity import job_name_candidates
+from agents.ci.workflow.tag_diagnostics import failed_tag_steps
 
 WORKFLOW = "jobs:\n  test:\n    name: Test (ubuntu-latest)\n  Other: {}\n"
 

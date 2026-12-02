@@ -14,14 +14,27 @@ from pathlib import Path
 from threading import Condition, Lock
 from uuid import uuid4
 
-from . import fileio, pilot
-from .eval_forks import fork_network, fork_state
-from .github_api import ADMIN_ENV, DEFAULT_ORG, EVAL_ENV, APIError, GitHubAPI, component, repository, role_token
-from .job_identity import DEFAULT_RUNNER_MAP, job_name_candidates, mapped_job_name, normalize_job_name, require_yaml
+from .. import fileio
+from ..bench.task import read_tasks
+from ..environment.workspace import (
+    CHECKOUT_TIMEOUT,
+    WorkspaceError,
+    WorkspaceTimeoutError,
+    checkout_workspace,
+    is_transport_error,
+)
+from ..github.eval_forks import fork_network, fork_state
+from ..github.github_api import ADMIN_ENV, DEFAULT_ORG, EVAL_ENV, APIError, GitHubAPI, component, repository, role_token
+from ..workflow.job_identity import (
+    DEFAULT_RUNNER_MAP,
+    job_name_candidates,
+    mapped_job_name,
+    normalize_job_name,
+    require_yaml,
+)
+from ..workflow.tag_diagnostics import failed_tag_steps
+from . import pilot
 from .outer_loop import NonstandardRunnerError, run_outer_loop
-from .tag_diagnostics import failed_tag_steps
-from .task import read_tasks
-from .workspace import CHECKOUT_TIMEOUT, WorkspaceError, WorkspaceTimeoutError, checkout_workspace, is_transport_error
 
 CATEGORIES = (
     "usable",

@@ -17,10 +17,20 @@ from statistics import NormalDist, median
 from threading import Event, Lock
 from uuid import uuid4
 
-from .fileio import artifact_path
-from .github_api import ADMIN_ENV, DEFAULT_ORG, EVAL_ENV, component, repository, role_token
-from .job_identity import DEFAULT_RUNNER_MAP, mapped_job_name
-from .locks import pilot_batch_lock as _batch_lock
+from ..bench.task import read_tasks
+from ..environment.workspace import (
+    CHECKOUT_TIMEOUT,
+    HostFidelityError,
+    WorkspaceTimeoutError,
+    checkout_workspace,
+    remove_readonly,
+    run_git,
+)
+from ..fileio import artifact_path
+from ..github.github_api import ADMIN_ENV, DEFAULT_ORG, EVAL_ENV, component, repository, role_token
+from ..locks import pilot_batch_lock as _batch_lock
+from ..redact import redact_text
+from ..workflow.job_identity import DEFAULT_RUNNER_MAP, mapped_job_name
 from .outer_loop import (
     _history_url,
     normalize_runner_map,
@@ -29,16 +39,6 @@ from .outer_loop import (
     run_outer_loop,
     timestamp_seconds,
     validate_polling,
-)
-from .redact import redact_text
-from .task import read_tasks
-from .workspace import (
-    CHECKOUT_TIMEOUT,
-    HostFidelityError,
-    WorkspaceTimeoutError,
-    checkout_workspace,
-    remove_readonly,
-    run_git,
 )
 
 OUTER_VERDICTS = (
@@ -525,7 +525,7 @@ def _select_batch(task_ids, root, workers, checkout_timeout):
 
 def _work_root(root, workspace_root):
     path = Path(workspace_root).resolve() if workspace_root is not None else root.parent / "pilot-workspaces"
-    runtime_root = Path(__file__).resolve().parents[2]
+    runtime_root = Path(__file__).resolve().parents[3]
     inside_other_checkout = any(
         (p / ".git").exists() and not root.is_relative_to(p) and not runtime_root.is_relative_to(p)
         for p in (path, *path.parents)

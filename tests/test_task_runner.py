@@ -4,17 +4,18 @@ from unittest.mock import Mock
 
 import pytest
 
-from agents.ci import local_env, outer_gate
-from agents.ci import task_runner as runner
-from agents.ci.crb_import import write_log_snapshot
-from agents.ci.fix_state import BUDGET_KEYS
-from agents.ci.github_api import DEFAULT_ORG
-from agents.ci.replay_config import validate_config
-from agents.ci.workspace import WorkspaceError
+from agents.ci.bench.crb_import import write_log_snapshot
+from agents.ci.environment import local_env
+from agents.ci.environment.workspace import WorkspaceError
+from agents.ci.experiment import outer_gate
+from agents.ci.experiment.replay_config import validate_config
+from agents.ci.github.github_api import DEFAULT_ORG
+from agents.ci.repair import task_runner as runner
+from agents.ci.repair.fix_state import BUDGET_KEYS
+from tests.ci.test_repair_session import call, finish
+from tests.ci.test_review import blind, compare
+from tests.ci.test_workspace import commit, git, task
 from tests.mock_llm import MockLLM
-from tests.test_ci_repair_session import call, finish
-from tests.test_ci_review import blind, compare
-from tests.test_ci_workspace import commit, git, task
 
 
 def configuration():
@@ -459,6 +460,6 @@ def test_errors_are_durable_and_sanitized(trial, monkeypatch, checkout):
     monkeypatch.setattr(runner, "checkout_workspace" if checkout else "build_dossier", fail)
     result = run()
     assert result["verdict"] == "error" and key not in (out / "result.json").read_text()
-    assert f"test_ci_task_runner.py:{fail.__code__.co_firstlineno + 1}" in result["reason"]
+    assert f"test_task_runner.py:{fail.__code__.co_firstlineno + 1}" in result["reason"]
     assert "Fixture diagnostic [REDACTED]" in result["reason"] and len(result["reason"]) <= 300
     assert not list(work.iterdir())

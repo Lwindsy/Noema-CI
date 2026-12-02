@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from agents.ci import workspace
-from agents.ci.task import Task
-from agents.ci.workspace import (
+from agents.ci.bench.task import Task
+from agents.ci.environment import workspace
+from agents.ci.environment.workspace import (
     HostFidelityError,
     WorkspaceError,
     WorkspaceTimeoutError,

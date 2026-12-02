@@ -8,11 +8,11 @@ from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 
-from .fileio import atomic_write, compact_json
+from ..environment.worktree_diff import worktree_patch
+from ..fileio import atomic_write, compact_json
+from ..locks import directory_lock
+from ..redact import omit_host_paths, redact_text
 from .fix_state import MAX_EXCERPT, FixState, render_report, scope_findings
-from .locks import directory_lock
-from .redact import omit_host_paths, redact_text
-from .worktree_diff import worktree_patch
 
 _GATES = ("policy", "inner", "review", "outer")
 _TOKENS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")

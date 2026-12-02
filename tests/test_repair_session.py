@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from agents.ci import worktree_diff
-from agents.ci.fix_flow import run_fix
-from agents.ci.fix_state import BUDGET_KEYS, Budget, FixState
-from agents.ci.repair_session import STATE_HEADING, SYSTEM_PROMPT, ContextLimits, RepairSession
-from agents.ci.repair_tools import RepairTools
-from agents.ci.workspace import run_git
+from agents.ci.environment import worktree_diff
+from agents.ci.environment.workspace import run_git
+from agents.ci.repair.fix_flow import run_fix
+from agents.ci.repair.fix_state import BUDGET_KEYS, Budget, FixState
+from agents.ci.repair.repair_session import STATE_HEADING, SYSTEM_PROMPT, ContextLimits, RepairSession
+from agents.ci.repair.repair_tools import RepairTools
 from agents.pricing import estimate_cost
 from tests.mock_llm import MockLLM
 
@@ -449,7 +449,7 @@ def test_model_error_is_bounded_and_sanitized(make_session, tmp_path, capsys, ca
 
 @pytest.mark.parametrize("effort", [None, "none"])
 def test_reasoning_effort_on_repair_and_auxiliary_requests(make_session, effort):
-    from agents.ci.repair_session import _RepairAgent
+    from agents.ci.repair.repair_session import _RepairAgent
 
     session, mock = make_session("openai", [finish("give_up")], reasoning_effort=effort)
     assert session.run()["outcome"] == "give_up"

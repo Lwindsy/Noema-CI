@@ -7,16 +7,16 @@ from uuid import uuid4
 
 import pytest
 
-from agents.ci import local_env as local
 from agents.ci.adapters import get_adapter
-from agents.ci.dossier import build_dossier
-from agents.ci.replay_config import validate_config
+from agents.ci.diagnosis.dossier import build_dossier
+from agents.ci.environment import local_env as local
+from agents.ci.experiment.replay_config import validate_config
+from agents.ci.repair.task_runner import credential_cleaner
 from agents.ci.repro import Env
 from agents.ci.repro.docker import DEFAULT_IMAGE, cache_volume
-from agents.ci.task_runner import credential_cleaner
-from tests.test_ci_repro_docker import docker_cli, make_probe_wheel, real_docker
-from tests.test_ci_task_runner import configuration
-from tests.test_ci_workspace import git, task
+from tests.ci.test_repro_docker import docker_cli, make_probe_wheel, real_docker
+from tests.ci.test_task_runner import configuration
+from tests.ci.test_workspace import git, task
 
 KEY = "private-local-fixture-key"
 INNER = dict(kind="local", setup_timeout_seconds=45, command_timeout_seconds=15)

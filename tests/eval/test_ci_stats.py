@@ -4,7 +4,7 @@ from random import Random
 
 import pytest
 
-from agents.ci.task import Task, write_tasks
+from agents.ci.bench.task import Task, write_tasks
 from eval import ci_stats as stats
 
 

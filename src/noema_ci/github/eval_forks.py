@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+from ..bench.task import read_tasks
 from .github_api import (
     ADMIN_ENV,
     DEFAULT_ORG,
@@ -15,7 +16,6 @@ from .github_api import (
     repository,
     role_token,
 )
-from .task import read_tasks
 
 
 def fork_network(info):

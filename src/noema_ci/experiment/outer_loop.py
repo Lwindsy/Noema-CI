@@ -14,7 +14,9 @@ from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
-from .github_api import (
+from ..environment.workspace import WorkspaceError, is_transport_error, remove_readonly, run_git
+from ..environment.worktree_diff import quoted_git_path
+from ..github.github_api import (
     ADMIN_ENV,
     DEFAULT_ORG,
     EVAL_ENV,
@@ -25,10 +27,8 @@ from .github_api import (
     repository,
     role_token,
 )
-from .job_identity import DEFAULT_RUNNER_MAP, REPLAY_EVENT
-from .redact import redact_text
-from .workspace import WorkspaceError, is_transport_error, remove_readonly, run_git
-from .worktree_diff import quoted_git_path
+from ..redact import redact_text
+from ..workflow.job_identity import DEFAULT_RUNNER_MAP, REPLAY_EVENT
 
 _ON = re.compile(r"""^(?:on|'on'|"on")[ \t]*:(?=[ \t\r\n#]|$)""")
 _USES = re.compile(r"""^\s*(?:-\s+)?(?:uses|'uses'|"uses")\s*:\s*(?:"([^"]+)"|'([^']+)'|([^#]+?))\s*(?:#.*)?$""")

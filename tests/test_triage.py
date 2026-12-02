@@ -4,9 +4,9 @@ from unittest.mock import Mock
 import pytest
 
 from agents.ci import cli
-from agents.ci.crb_import import write_log_snapshot
-from agents.ci.task import Task, write_tasks
-from agents.ci.triage import DECISION_THRESHOLD, MAX_MODEL_REASON, route, triage
+from agents.ci.bench.crb_import import write_log_snapshot
+from agents.ci.bench.task import Task, write_tasks
+from agents.ci.diagnosis.triage import DECISION_THRESHOLD, MAX_MODEL_REASON, route, triage
 
 
 def dossier(tool="generic", kind="error", message="Unclassified failure", file=None, changed=None):

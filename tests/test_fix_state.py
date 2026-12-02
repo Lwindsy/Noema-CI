@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from agents.ci import fix_state as fs
-from agents.ci.workspace import run_git
+from agents.ci.environment.workspace import run_git
+from agents.ci.repair import fix_state as fs
 
 
 @pytest.fixture

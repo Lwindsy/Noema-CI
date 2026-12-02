@@ -3,7 +3,7 @@ from dataclasses import asdict
 
 import pytest
 
-from agents.ci.task import Task, read_tasks, utc_timestamp, write_tasks
+from agents.ci.bench.task import Task, read_tasks, utc_timestamp, write_tasks
 
 
 @pytest.fixture

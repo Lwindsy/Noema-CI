@@ -7,11 +7,11 @@ from unittest.mock import patch
 import pytest
 
 from agents.ci import cli
-from agents.ci.crb_import import write_log_snapshot
-from agents.ci.dossier import build_dossier
-from agents.ci.dossier_render import estimate_tokens, render_dossier
+from agents.ci.bench.crb_import import write_log_snapshot
+from agents.ci.bench.task import Task, write_tasks
+from agents.ci.diagnosis.dossier import build_dossier
+from agents.ci.diagnosis.dossier_render import estimate_tokens, render_dossier
 from agents.ci.redact import omit_host_paths, redact_text
-from agents.ci.task import Task, write_tasks
 
 
 @pytest.fixture
@@ -362,7 +362,8 @@ def test_additional_redactions(kind, secret, benign):
 def test_offline_git_uses_environment_instead_of_new_git_option(tmp_path, task):
     (tmp_path / ".git").mkdir()
     with patch(
-        "agents.ci.workspace.subprocess.run", return_value=subprocess.CompletedProcess([], 0, task.failed_sha, "")
+        "agents.ci.environment.workspace.subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, task.failed_sha, ""),
     ) as cmd:
         assert build_dossier(task, [], tmp_path)["changes"] is None
     assert "--no-lazy-fetch" not in cmd.call_args.args[0]

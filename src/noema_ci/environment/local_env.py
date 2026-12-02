@@ -13,12 +13,11 @@ from time import monotonic, sleep
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .fileio import artifact_path
-from .job_identity import locate_failure
-from .logclean import clean_log
-from .redact import clean_fields
-from .repair_tools import ToolLimits
-from .repro.docker import (
+from ..diagnosis.logclean import clean_log
+from ..fileio import artifact_path
+from ..redact import clean_fields
+from ..repair.repair_tools import ToolLimits
+from ..repro.docker import (
     CONTAINER_LABEL,
     TIMEOUT_EXIT,
     DockerBackend,
@@ -28,6 +27,7 @@ from .repro.docker import (
     ensure_image,
     remove_container,
 )
+from ..workflow.job_identity import locate_failure
 from .worktree_diff import worktree_patch
 
 WAYBACK = "ghcr.io/waleko/pypi-wayback@sha256:9f8e60cb4dcc03e5e27b37bacc809492e755ad39b95641aa9d90db3127cd36fd"

@@ -10,11 +10,11 @@ from time import monotonic
 
 from agents.agent import Agent
 
-from .dossier_render import primary_error
-from .eval_forks import fork_target, validated_plan
-from .fileio import artifact_path, atomic_write
-from .fix_flow import empty_usage
-from .github_api import DEFAULT_ORG
+from ..diagnosis.dossier_render import primary_error
+from ..fileio import artifact_path, atomic_write
+from ..github.eval_forks import fork_target, validated_plan
+from ..github.github_api import DEFAULT_ORG
+from ..repair.fix_flow import empty_usage
 from .skill_learn import learn_skill, learning_gate
 from .skill_lifecycle import update_lifecycle
 from .skill_retrieve import Retrieval, retrieve_skills, selected_lookup

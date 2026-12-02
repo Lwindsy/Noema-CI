@@ -3,11 +3,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents.ci import fix_flow
-from agents.ci.fix_flow import run_fix
-from agents.ci.fix_state import BUDGET_KEYS, Budget, FixState
-from agents.ci.workspace import run_git
-from agents.ci.worktree_diff import worktree_patch
+from agents.ci.environment.workspace import run_git
+from agents.ci.environment.worktree_diff import worktree_patch
+from agents.ci.repair import fix_flow
+from agents.ci.repair.fix_flow import run_fix
+from agents.ci.repair.fix_state import BUDGET_KEYS, Budget, FixState
 
 
 class FixtureFlow:

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agents.ci.skill_store import Skill, SkillStore
+from agents.ci.skills.skill_store import Skill, SkillStore
 from agents.frontmatter import parse_frontmatter
 
 ORIGIN = "example/source"

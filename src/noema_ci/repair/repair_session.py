@@ -10,10 +10,10 @@ from time import monotonic
 from agents.agent import get_context_windows
 from agents.pricing import price_for
 
-from .dossier_render import DEFAULT_MAX_TOKENS, estimate_tokens, render_dossier
-from .fileio import compact_json
+from ..diagnosis.dossier_render import DEFAULT_MAX_TOKENS, estimate_tokens, render_dossier
+from ..environment.worktree_diff import worktree_patch
+from ..fileio import compact_json
 from .session_runtime import ModelSession, UnattendedAgent
-from .worktree_diff import worktree_patch
 
 SYSTEM_PROMPT = """Propose a repair for one CI failure. Read the failure dossier and triage first.
 Record a hypothesis with evidence, verification and expected scope before changing files.

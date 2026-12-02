@@ -8,19 +8,22 @@ from dataclasses import replace
 
 import pytest
 
-from agents.ci import cli, local_env, outer_loop, task_runner
-from agents.ci.crb_import import write_log_snapshot
-from agents.ci.fix_flow import initial_result
-from agents.ci.github_api import credential_forms
+from agents.ci import cli
+from agents.ci.bench.crb_import import write_log_snapshot
+from agents.ci.bench.task import write_tasks
+from agents.ci.environment import local_env
+from agents.ci.experiment import outer_loop
+from agents.ci.github.github_api import credential_forms
 from agents.ci.locks import directory_lock
+from agents.ci.repair import task_runner
+from agents.ci.repair.fix_flow import initial_result
+from agents.ci.repair.task_runner import finish_result, save
 from agents.ci.repro import docker
-from agents.ci.task import write_tasks
-from agents.ci.task_runner import finish_result, save
 from eval import run_ci_replay as replay
 from eval import run_gaia
-from tests.test_ci_local_env import ARCHIVED, INNER, KEY, Backend
-from tests.test_ci_task_runner import configuration, local_task
-from tests.test_ci_workspace import task
+from tests.ci.test_local_env import ARCHIVED, INNER, KEY, Backend
+from tests.ci.test_task_runner import configuration, local_task
+from tests.ci.test_workspace import task
 
 
 @pytest.fixture

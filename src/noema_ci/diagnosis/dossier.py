@@ -5,14 +5,14 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from .adapters import get_adapter
-from .adapters.logblocks import EXIT_STATUS, FAILED_HOOK, HUNK_HEADER, TRACE_HEADER, after_hunk, trace_terminal
+from ..adapters import get_adapter
+from ..adapters.logblocks import EXIT_STATUS, FAILED_HOOK, HUNK_HEADER, TRACE_HEADER, after_hunk, trace_terminal
+from ..bench.task import Task
+from ..environment.workspace import run_git
+from ..redact import redact_pem_blocks, redact_text
 from .dossier_render import DEFAULT_MAX_TOKENS, estimate_tokens, primary_error, render_dossier, render_with_stats
 from .logclean import clean_log, runner_line
-from .redact import redact_pem_blocks, redact_text
 from .signature import failure_signature
-from .task import Task
-from .workspace import run_git
 
 __all__ = ["build_dossier", "render_dossier"]
 

@@ -11,10 +11,12 @@ from threading import Barrier, Lock
 
 import pytest
 
-from agents.ci import cli, job_identity, outer_loop, pilot
-from agents.ci.github_api import GitHubAPI
-from agents.ci.task import Task, write_tasks
-from agents.ci.workspace import HostFidelityError, WorkspaceTimeoutError, checkout_workspace
+from agents.ci import cli
+from agents.ci.bench.task import Task, write_tasks
+from agents.ci.environment.workspace import HostFidelityError, WorkspaceTimeoutError, checkout_workspace
+from agents.ci.experiment import outer_loop, pilot
+from agents.ci.github.github_api import GitHubAPI
+from agents.ci.workflow import job_identity
 
 SECRET = "dummy-only-evaluation-token"
 FIXED = "synthetic reference repair payload"
@@ -529,18 +531,18 @@ def test_summary_confidence_latency_latest_rows_and_empty(tmp_path):
 
 
 def test_evaluation_answer_directory_isolated_in_source():
-    modules = Path(pilot.__file__).parent.rglob("*.py")
+    modules = Path(pilot.__file__).parents[1].rglob("*.py")
     assert sorted(p.name for p in modules if re.search(r"\boracle\b", p.read_text(encoding="utf-8"), re.I)) == [
         "crb_import.py",
         "pilot.py",
     ]
-    directory = Path(pilot.__file__).parent
+    directory = Path(pilot.__file__).parents[1]
     for path in directory.rglob("*.py"):
         relative = path.relative_to(directory).as_posix()
-        if relative in {"crb_import.py", "task.py", "pilot.py"}:
+        if relative in {"bench/crb_import.py", "bench/task.py", "experiment/pilot.py"}:
             continue
         source = path.read_text(encoding="utf-8")
-        if relative != "workspace.py":
+        if relative != "environment/workspace.py":
             assert "reference_fix_sha" not in source, path
             continue
         assert source.count("reference_fix_sha") == 1

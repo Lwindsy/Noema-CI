@@ -7,10 +7,10 @@ from dataclasses import replace
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
-from .dossier import analyze_jobs
-from .dossier_render import primary_error
-from .fix_state import MAX_EXCERPT
-from .github_api import (
+from ..diagnosis.dossier import analyze_jobs
+from ..diagnosis.dossier_render import primary_error
+from ..diagnosis.logclean import runner_line
+from ..github.github_api import (
     ADMIN_ENV,
     DEFAULT_ORG,
     EVAL_ENV,
@@ -21,10 +21,10 @@ from .github_api import (
     job_log,
     role_token,
 )
-from .job_identity import DEFAULT_RUNNER_MAP, job_name_candidates, normalize_job_name
-from .logclean import runner_line
+from ..redact import redact_text
+from ..repair.fix_state import MAX_EXCERPT
+from ..workflow.job_identity import DEFAULT_RUNNER_MAP, job_name_candidates, normalize_job_name
 from .outer_loop import rewrite_runners, run_outer_loop
-from .redact import redact_text
 
 DEFAULT_LOG_JOBS = 3
 DEFAULT_LOG_BYTES = 256 * 1024

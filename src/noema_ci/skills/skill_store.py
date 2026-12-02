@@ -8,10 +8,10 @@ from pathlib import Path
 
 from agents.frontmatter import format_frontmatter, parse_frontmatter
 
-from .fileio import atomic_write
-from .github_api import component, repository
-from .locks import directory_lock
-from .workspace import invalid_windows_path
+from ..environment.workspace import invalid_windows_path
+from ..fileio import atomic_write
+from ..github.github_api import component, repository
+from ..locks import directory_lock
 
 _COLLECTIONS = {"variables", "helped_repos", "stats", "provenance", "forbidden"}
 

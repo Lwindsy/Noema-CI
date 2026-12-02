@@ -7,8 +7,8 @@ from pathlib import Path
 from agents.agent import Agent
 from agents.pricing import estimate_cost
 
-from .fileio import compact_json
-from .redact import omit_host_paths, redact_text
+from ..fileio import compact_json
+from ..redact import omit_host_paths, redact_text
 
 
 class ModelSession:

@@ -6,8 +6,8 @@ import pytest
 
 from agents.ci import cli
 from agents.ci.adapters import get_adapter, python_policy
-from agents.ci.policy import check_policy
-from agents.ci.workspace import run_git
+from agents.ci.environment.workspace import run_git
+from agents.ci.repair.policy import check_policy
 
 adapter = get_adapter("python")
 

@@ -27,6 +27,7 @@
 | 0.2.11 | 2026-12-02 | 同步用户对 W3 的决定：学习门槛的真实 CI 连续通过次数定为 2，提取 skill 用主实验模型（FR-SKL-2）；晋升和淘汰的次数（FR-SKL-3）；“在 2 个不同仓库帮上忙”按独立验证计算（FR-SKL-5，ADR-013 同步加澄清）；11.1 第 2 项已决定；跨模型复现的模型在主实验之后决定。 |
 | 0.2.12 | 2026-12-02 | FR-EVAL-7：预先登记统计结果的解读规则（在测试集上运行任何修复之前）。起因：测试集有效性检查后可用任务集中在少数仓库。 |
 | 0.2.13 | 2026-12-02 | FR-SKL-5：仓库按项目算，同一上游项目的多个 fork 算同一个仓库（用户决定）。起因：测试集可用任务自带的仓库名有 18 个，实际是 12 个项目。 |
+| 0.2.14 | 2026-12-02 | 6.3、6.4 同步 W3 实现新增的字段和回放配置键（skill 的 `repo`、`global_from`；结果的注入、共用、归因原始数据、CI 确认、skill 花费和耗时）。 |
 
 ---
 
@@ -478,7 +479,9 @@ description: Import of soft_unicode fails after markupsafe 2.1 removed it
 signature: "pytest::ImportError::cannot import name <NAME> from <NAME>"
 variables: ["soft_unicode", "markupsafe"]
 language: python
+repo: "noema-ci-eval/markupsafe"         # 学到它的仓库（按项目算，见 FR-SKL-5）
 scope: repo                  # repo | global
+global_from: null            # 升级为 global 的那次失败的 t_fail；只对严格晚于它的失败可见
 status: candidate            # candidate | active | retired
 helped_repos: []             # 帮上忙的仓库；≥2 个不同仓库时升级为 global
 available_from: "2025-06-01T12:00:00Z"   # 来源失败的 t_fail
@@ -501,11 +504,26 @@ verify: "pytest tests/test_x.py"
   "policy": {"reject": [], "flag": ["modified assertion in tests/test_x.py"]},
   "review": {"blind": "pass", "consistent_with_hypothesis": true},
   "hypotheses": 2,
-  "skills_used": ["markupsafe-soft-unicode-removed"],
-  "usage": {"input_tokens": 0, "output_tokens": 0, "cache_write_tokens": 0, "cache_read_tokens": 0, "cost_usd": 0.0},
-  "turns": 0, "outer_ci_runs": 0, "wall_seconds": 0, "patch": "patch.diff"
+  "skills_selected": ["markupsafe-soft-unicode-removed"],
+  "skills_injected": ["markupsafe-soft-unicode-removed"],
+  "skills_used": ["markupsafe-soft-unicode-removed"], "finish_called": true,
+  "shared_from": null, "skill_repo": "noema-ci-eval/markupsafe", "selection_reason": "…",
+  "ci_passes": 2, "confirm": "not_run | pass | fail | infra", "confirm_seconds": 0,
+  "usage": {"input_tokens": 0, "output_tokens": 0, "cache_write_tokens": 0, "cache_read_tokens": 0, "cost_usd": 0.0,
+            "skills": {"…": "检索和学习的花费，已计入上面的合计"}},
+  "turns": 0, "outer_ci_runs": 0, "wall_seconds": 0, "skill_seconds": 0, "patch": "patch.diff"
 }
 ```
+
+与 skill 有关的字段（W3 实现后同步，2026-12-02）：
+
+- `skills_selected` 是检索后模型选中的名字；`skills_injected` 只在这些 skill 真正进入了修复模型的请求时才有（trace 里有一条 `skill_injection` 回执）。没有注入的任务直接共用 `no-skill` 组的结果，`shared_from` 为 `"no-skill"`，原因写在 `selection_reason`；注入之前出错也按没有注入处理，原因以 `pre_injection_error:` 开头。
+- `skills_used` 是 agent 在结束工具里的原始声明，`finish_called` 记录它有没有调用结束工具。两者原样保存，归因规则变化时可以离线重算（FR-SKL-3）。
+- `ci_passes` 是真实 CI 通过的次数（0、1、2）；`confirm` 是修好之后第二次推送的结果，只决定这条修复能不能被学习，不改变 `verdict`（FR-SKL-2）。`confirm_seconds` 不计入 `wall_seconds`。
+- `usage.skills` 和 `skill_seconds` 是本组检索和学习的花费与耗时，已计入 `usage.cost_usd` 和 `wall_seconds`，不占单题的修复预算。共用结果的花费和耗时 = `no-skill` 组那一条的值 + 本组的 skill 部分。
+- 每个带 skill 的运行目录下有 `skill_events.jsonl`（检索、注入、学到、合并、晋升、淘汰、升级为全局、未学习及原因），用于 FR-EVAL-7 的 skill 数量曲线和 FR-EVAL-8 的分析。
+
+回放配置里相应的键：`arm`；`learning.ci_passes`（1 或 2）；带 skill 的组必填 `skills`：`base_run`（已完成的 `no-skill` 运行）、`top_k`、`max_selected`、`max_chars`、`promote_after`、`retire_after`、`repo_identity`（`eval_repo` 或 `task`，主实验用 `eval_repo`）。带 skill 的组启动时核对基线运行的任务清单、数据清单哈希、代码提交号和其余配置完全相同。
 
 ### 6.5 假设记录（Hypothesis）
 

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from agents.ci.adapters import get_adapter
-from agents.ci.adapters.python import find_cheat_patterns
+from noema_ci.adapters import get_adapter
+from noema_ci.adapters.python import find_cheat_patterns
 
 adapter = get_adapter("Python")
 

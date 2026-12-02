@@ -11,12 +11,12 @@ from threading import Barrier, Lock
 
 import pytest
 
-from agents.ci import cli
-from agents.ci.bench.task import Task, write_tasks
-from agents.ci.environment.workspace import HostFidelityError, WorkspaceTimeoutError, checkout_workspace
-from agents.ci.experiment import outer_loop, pilot
-from agents.ci.github.github_api import GitHubAPI
-from agents.ci.workflow import job_identity
+from noema_ci import cli
+from noema_ci.bench.task import Task, write_tasks
+from noema_ci.environment.workspace import HostFidelityError, WorkspaceTimeoutError, checkout_workspace
+from noema_ci.experiment import outer_loop, pilot
+from noema_ci.github.github_api import GitHubAPI
+from noema_ci.workflow import job_identity
 
 SECRET = "dummy-only-evaluation-token"
 FIXED = "synthetic reference repair payload"

@@ -1,6 +1,6 @@
 import pytest
 
-from agents.ci.diagnosis.logclean import clean_log
+from noema_ci.diagnosis.logclean import clean_log
 
 
 @pytest.mark.parametrize("bom", ["\ufeff", "ï»¿"])

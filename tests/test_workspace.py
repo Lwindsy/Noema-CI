@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from agents.ci.bench.task import Task
-from agents.ci.environment import workspace
-from agents.ci.environment.workspace import (
+from noema_ci.bench.task import Task
+from noema_ci.environment import workspace
+from noema_ci.environment.workspace import (
     HostFidelityError,
     WorkspaceError,
     WorkspaceTimeoutError,

@@ -3,10 +3,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from agents.ci import cli
-from agents.ci.bench.crb_import import write_log_snapshot
-from agents.ci.bench.task import Task, write_tasks
-from agents.ci.diagnosis.triage import DECISION_THRESHOLD, MAX_MODEL_REASON, route, triage
+from noema_ci import cli
+from noema_ci.bench.crb_import import write_log_snapshot
+from noema_ci.bench.task import Task, write_tasks
+from noema_ci.diagnosis.triage import DECISION_THRESHOLD, MAX_MODEL_REASON, route, triage
 
 
 def dossier(tool="generic", kind="error", message="Unclassified failure", file=None, changed=None):

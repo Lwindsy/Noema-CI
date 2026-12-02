@@ -3,21 +3,21 @@ import json
 from dataclasses import replace
 
 import pytest
-
-from agents.ci.bench.crb_import import write_log_snapshot
-from agents.ci.bench.task import write_tasks
-from agents.ci.experiment.replay_config import validate_config
-from agents.ci.github.github_api import DEFAULT_ORG
-from agents.ci.repair import task_runner as runner
-from agents.ci.repair.fix_flow import initial_result, run_fix
-from agents.ci.skills import replay_skills as arms
-from agents.ci.skills.replay_skills import _call as call_skill_model
-from agents.ci.skills.skill_learn import EXTRACTOR, MAINTAINER
-from agents.ci.skills.skill_retrieve import SELECTION_PROMPT
-from agents.ci.skills.skill_store import SkillStore
 from agents.pricing import estimate_cost
-from eval import run_ci_replay as replay
-from eval.run_ci_replay import run_one as run_worker_task
+
+from noema_ci.bench.crb_import import write_log_snapshot
+from noema_ci.bench.task import write_tasks
+from noema_ci.eval import run_ci_replay as replay
+from noema_ci.eval.run_ci_replay import run_one as run_worker_task
+from noema_ci.experiment.replay_config import validate_config
+from noema_ci.github.github_api import DEFAULT_ORG
+from noema_ci.repair import task_runner as runner
+from noema_ci.repair.fix_flow import initial_result, run_fix
+from noema_ci.skills import replay_skills as arms
+from noema_ci.skills.replay_skills import _call as call_skill_model
+from noema_ci.skills.skill_learn import EXTRACTOR, MAINTAINER
+from noema_ci.skills.skill_retrieve import SELECTION_PROMPT
+from noema_ci.skills.skill_store import SkillStore
 from tests.ci.test_task_runner import configuration, local_task
 from tests.ci.test_workspace import task as make_task
 from tests.mock_llm import MockLLM

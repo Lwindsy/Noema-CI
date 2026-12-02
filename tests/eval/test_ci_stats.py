@@ -4,8 +4,8 @@ from random import Random
 
 import pytest
 
-from agents.ci.bench.task import Task, write_tasks
-from eval import ci_stats as stats
+from noema_ci.bench.task import Task, write_tasks
+from noema_ci.eval import ci_stats as stats
 
 
 @pytest.mark.parametrize(("left", "right", "p"), [(8, 1, 20 / 512), (1, 8, 20 / 512), (5, 5, 1), (0, 0, 1)])

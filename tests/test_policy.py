@@ -4,10 +4,10 @@ import os
 
 import pytest
 
-from agents.ci import cli
-from agents.ci.adapters import get_adapter, python_policy
-from agents.ci.environment.workspace import run_git
-from agents.ci.repair.policy import check_policy
+from noema_ci import cli
+from noema_ci.adapters import get_adapter, python_policy
+from noema_ci.environment.workspace import run_git
+from noema_ci.repair.policy import check_policy
 
 adapter = get_adapter("python")
 

@@ -3,9 +3,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
-from agents.ci.skills.skill_store import Skill, SkillStore
 from agents.frontmatter import parse_frontmatter
+
+from noema_ci.skills.skill_store import Skill, SkillStore
 
 ORIGIN = "example/source"
 OTHER = "org/second"

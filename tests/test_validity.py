@@ -8,15 +8,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from agents.ci import cli
-from agents.ci.bench.task import Task, write_tasks
-from agents.ci.environment.workspace import WorkspaceError
-from agents.ci.experiment import outer_loop, pilot, validity
-from agents.ci.github import eval_forks
-from agents.ci.github.github_api import APIError, GitHubAPI
-from agents.ci.workflow import job_identity
-from agents.ci.workflow.job_identity import job_name_candidates
-from agents.ci.workflow.tag_diagnostics import failed_tag_steps
+from noema_ci import cli
+from noema_ci.bench.task import Task, write_tasks
+from noema_ci.environment.workspace import WorkspaceError
+from noema_ci.experiment import outer_loop, pilot, validity
+from noema_ci.github import eval_forks
+from noema_ci.github.github_api import APIError, GitHubAPI
+from noema_ci.workflow import job_identity
+from noema_ci.workflow.job_identity import job_name_candidates
+from noema_ci.workflow.tag_diagnostics import failed_tag_steps
 
 WORKFLOW = "jobs:\n  test:\n    name: Test (ubuntu-latest)\n  Other: {}\n"
 

@@ -2,11 +2,11 @@ import json
 from pathlib import Path
 
 import pytest
-
-from agents.ci.environment.workspace import run_git
-from agents.ci.repair.fix_state import FixState
-from agents.ci.repair.review import ReviewLimits, review
 from agents.pricing import estimate_cost
+
+from noema_ci.environment.workspace import run_git
+from noema_ci.repair.fix_state import FixState
+from noema_ci.repair.review import ReviewLimits, review
 from tests.ci.test_workspace import git
 from tests.mock_llm import MockLLM
 

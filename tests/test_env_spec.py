@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents.ci.adapters import get_adapter
-from agents.ci.experiment.outer_loop import rewrite_trigger
-from agents.ci.repro.docker import DEFAULT_IMAGE
-from agents.ci.workflow.job_identity import (
+from noema_ci.adapters import get_adapter
+from noema_ci.experiment.outer_loop import rewrite_trigger
+from noema_ci.repro.docker import DEFAULT_IMAGE
+from noema_ci.workflow.job_identity import (
     REPLAY_EVENT,
     evaluate_condition,
     job_name_candidates,

@@ -4,9 +4,9 @@ from dataclasses import replace
 
 import pytest
 
-from agents.ci.bench.task import Task
-from agents.ci.skills.skill_learn import PATCH_LIMIT, learn_skill
-from agents.ci.skills.skill_store import SkillStore
+from noema_ci.bench.task import Task
+from noema_ci.skills.skill_learn import PATCH_LIMIT, learn_skill
+from noema_ci.skills.skill_store import SkillStore
 
 TASK = Task(
     id="first",

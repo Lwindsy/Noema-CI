@@ -11,8 +11,8 @@ from uuid import uuid4
 
 import pytest
 
-from agents.ci.bench.task import Task
-from agents.ci.repro import DockerBackend, DockerError, ImagePullError, cleanup_labeled, docker
+from noema_ci.bench.task import Task
+from noema_ci.repro import DockerBackend, DockerError, ImagePullError, cleanup_labeled, docker
 
 CID = "a" * 64
 MOUNTS = json.dumps(

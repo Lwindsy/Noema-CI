@@ -9,10 +9,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from agents.ci.environment.workspace import run_git
-from agents.ci.repair.fix_state import FixState
-from agents.ci.repair.repair_tools import RepairTools, ToolLimits
-from agents.ci.repro.base import Env, ReproBackend
+from noema_ci.environment.workspace import run_git
+from noema_ci.repair.fix_state import FixState
+from noema_ci.repair.repair_tools import RepairTools, ToolLimits
+from noema_ci.repro.base import Env, ReproBackend
 
 CORE = {
     "read_file",

@@ -7,13 +7,13 @@ from uuid import uuid4
 
 import pytest
 
-from agents.ci.adapters import get_adapter
-from agents.ci.diagnosis.dossier import build_dossier
-from agents.ci.environment import local_env as local
-from agents.ci.experiment.replay_config import validate_config
-from agents.ci.repair.task_runner import credential_cleaner
-from agents.ci.repro import Env
-from agents.ci.repro.docker import DEFAULT_IMAGE, cache_volume
+from noema_ci.adapters import get_adapter
+from noema_ci.diagnosis.dossier import build_dossier
+from noema_ci.environment import local_env as local
+from noema_ci.experiment.replay_config import validate_config
+from noema_ci.repair.task_runner import credential_cleaner
+from noema_ci.repro import Env
+from noema_ci.repro.docker import DEFAULT_IMAGE, cache_volume
 from tests.ci.test_repro_docker import docker_cli, make_probe_wheel, real_docker
 from tests.ci.test_task_runner import configuration
 from tests.ci.test_workspace import git, task

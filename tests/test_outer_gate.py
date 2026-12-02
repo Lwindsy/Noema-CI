@@ -6,12 +6,12 @@ from urllib.error import HTTPError
 
 import pytest
 
-from agents.ci import cli
-from agents.ci.bench.task import Task
-from agents.ci.diagnosis.dossier import build_dossier
-from agents.ci.experiment import outer_gate
-from agents.ci.github import github_api
-from agents.ci.github.github_api import GitHubAPI, job_log
+from noema_ci import cli
+from noema_ci.bench.task import Task
+from noema_ci.diagnosis.dossier import build_dossier
+from noema_ci.experiment import outer_gate
+from noema_ci.github import github_api
+from noema_ci.github.github_api import GitHubAPI, job_log
 
 REPO = "eval-org/private-fork"
 STORAGE = "https://example.blob.core.windows.net/logs/12?sig=temporary"

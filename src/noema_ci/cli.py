@@ -45,12 +45,14 @@ def _load_dossier(args, *, dev_only=False):
     raise ValueError(f"Task not found: {args.task}")
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
     if argv[:1] == ["replay"]:
-        from eval.run_ci_replay import main as replay_main
+        from noema_ci.eval.run_ci_replay import main as replay_main
 
         return replay_main(argv[1:])
-    parser = argparse.ArgumentParser(prog="noema ci")
+    parser = argparse.ArgumentParser(prog="noema-ci")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("replay", help="Run or report a CI repair experiment")
     eval_forks.register_cli(commands)

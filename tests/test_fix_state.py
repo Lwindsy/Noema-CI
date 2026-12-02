@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from agents.ci.environment.workspace import run_git
-from agents.ci.repair import fix_state as fs
+from noema_ci.environment.workspace import run_git
+from noema_ci.repair import fix_state as fs
 
 
 @pytest.fixture

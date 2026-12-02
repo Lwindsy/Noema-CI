@@ -7,20 +7,20 @@ import time
 from dataclasses import replace
 
 import pytest
-
-from agents.ci import cli
-from agents.ci.bench.crb_import import write_log_snapshot
-from agents.ci.bench.task import write_tasks
-from agents.ci.environment import local_env
-from agents.ci.experiment import outer_loop
-from agents.ci.github.github_api import credential_forms
-from agents.ci.locks import directory_lock
-from agents.ci.repair import task_runner
-from agents.ci.repair.fix_flow import initial_result
-from agents.ci.repair.task_runner import finish_result, save
-from agents.ci.repro import docker
-from eval import run_ci_replay as replay
 from eval import run_gaia
+
+from noema_ci import cli
+from noema_ci.bench.crb_import import write_log_snapshot
+from noema_ci.bench.task import write_tasks
+from noema_ci.environment import local_env
+from noema_ci.eval import run_ci_replay as replay
+from noema_ci.experiment import outer_loop
+from noema_ci.github.github_api import credential_forms
+from noema_ci.locks import directory_lock
+from noema_ci.repair import task_runner
+from noema_ci.repair.fix_flow import initial_result
+from noema_ci.repair.task_runner import finish_result, save
+from noema_ci.repro import docker
 from tests.ci.test_local_env import ARCHIVED, INNER, KEY, Backend
 from tests.ci.test_task_runner import configuration, local_task
 from tests.ci.test_workspace import task
@@ -142,7 +142,7 @@ def test_second_process_rejected_by_directory_lock(experiment):
             [
                 sys.executable,
                 "-m",
-                "eval.run_ci_replay",
+                "noema_ci.eval.run_ci_replay",
                 "run",
                 "--config",
                 str(cfg_path),

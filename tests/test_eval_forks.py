@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents.ci import cli
-from agents.ci.bench.task import Task, write_tasks
-from agents.ci.github import github_api
-from agents.ci.github.eval_forks import apply_forks, check_forks, plan_forks
-from agents.ci.github.github_api import APIError, GitHubAPI
+from noema_ci import cli
+from noema_ci.bench.task import Task, write_tasks
+from noema_ci.github import github_api
+from noema_ci.github.eval_forks import apply_forks, check_forks, plan_forks
+from noema_ci.github.github_api import APIError, GitHubAPI
 
 
 def task(name, repo):

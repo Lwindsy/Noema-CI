@@ -7,11 +7,11 @@ from dataclasses import replace
 
 import pytest
 
-from agents.ci.bench.task import Task
-from agents.ci.environment.workspace import checkout_workspace, verify_workspace
-from agents.ci.experiment import outer_loop as outer
-from agents.ci.github.github_api import GitHubAPI
-from agents.ci.workflow import job_identity
+from noema_ci.bench.task import Task
+from noema_ci.environment.workspace import checkout_workspace, verify_workspace
+from noema_ci.experiment import outer_loop as outer
+from noema_ci.github.github_api import GitHubAPI
+from noema_ci.workflow import job_identity
 
 
 @pytest.mark.parametrize(

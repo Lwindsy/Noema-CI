@@ -7,12 +7,12 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-
 from agents import main as noema
-from agents.ci import cli
-from agents.ci.bench import crb_import
-from agents.ci.bench.crb_import import cached_parquet, import_rows, parquet_rows, read_log_snapshot, write_log_snapshot
-from agents.ci.bench.task import read_tasks
+
+from noema_ci import cli
+from noema_ci.bench import crb_import
+from noema_ci.bench.crb_import import cached_parquet, import_rows, parquet_rows, read_log_snapshot, write_log_snapshot
+from noema_ci.bench.task import read_tasks
 
 
 def row(repo, number):

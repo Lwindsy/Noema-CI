@@ -4,14 +4,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from agents.ci.bench.crb_import import write_log_snapshot
-from agents.ci.environment import local_env
-from agents.ci.environment.workspace import WorkspaceError
-from agents.ci.experiment import outer_gate
-from agents.ci.experiment.replay_config import validate_config
-from agents.ci.github.github_api import DEFAULT_ORG
-from agents.ci.repair import task_runner as runner
-from agents.ci.repair.fix_state import BUDGET_KEYS
+from noema_ci.bench.crb_import import write_log_snapshot
+from noema_ci.environment import local_env
+from noema_ci.environment.workspace import WorkspaceError
+from noema_ci.experiment import outer_gate
+from noema_ci.experiment.replay_config import validate_config
+from noema_ci.github.github_api import DEFAULT_ORG
+from noema_ci.repair import task_runner as runner
+from noema_ci.repair.fix_state import BUDGET_KEYS
 from tests.ci.test_repair_session import call, finish
 from tests.ci.test_review import blind, compare
 from tests.ci.test_workspace import commit, git, task

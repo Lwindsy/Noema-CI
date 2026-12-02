@@ -13,19 +13,21 @@ from pathlib import Path
 from tempfile import TemporaryFile, mkdtemp
 from time import monotonic
 
-from agents.ci.bench.crb_import import parquet_sha256
-from agents.ci.bench.task import read_tasks
-from agents.ci.environment.local_env import NO_DOSSIER_SIGNATURE
-from agents.ci.environment.workspace import remove_readonly
-from agents.ci.experiment.pilot import timing_stats
-from agents.ci.experiment.replay_config import credential_names, validate_config
-from agents.ci.fileio import artifact_path
-from agents.ci.github.eval_forks import fork_target, validated_plan
-from agents.ci.github.github_api import DEFAULT_ORG
-from agents.ci.locks import directory_lock
-from agents.ci.redact import redact_text
-from agents.ci.repair.fix_flow import initial_result
-from agents.ci.repair.task_runner import (
+from eval.run_gaia import REPO_ROOT, _git_commit, _read_json, _wilson, completed_jobs, existing_result, run_worker
+
+from noema_ci.bench.crb_import import parquet_sha256
+from noema_ci.bench.task import read_tasks
+from noema_ci.environment.local_env import NO_DOSSIER_SIGNATURE
+from noema_ci.environment.workspace import remove_readonly
+from noema_ci.experiment.pilot import timing_stats
+from noema_ci.experiment.replay_config import credential_names, validate_config
+from noema_ci.fileio import artifact_path
+from noema_ci.github.eval_forks import fork_target, validated_plan
+from noema_ci.github.github_api import DEFAULT_ORG
+from noema_ci.locks import directory_lock
+from noema_ci.redact import redact_text
+from noema_ci.repair.fix_flow import initial_result
+from noema_ci.repair.task_runner import (
     check_environment,
     credential_cleaner,
     describe_error,
@@ -33,9 +35,8 @@ from agents.ci.repair.task_runner import (
     run_task,
     save,
 )
-from agents.ci.repro.docker import _CLIENT_VARS, CONTAINER_LABEL, TIMEOUT_EXIT, docker_control, remove_container
-from agents.ci.skills import replay_skills
-from eval.run_gaia import REPO_ROOT, _git_commit, _read_json, _wilson, completed_jobs, existing_result, run_worker
+from noema_ci.repro.docker import _CLIENT_VARS, CONTAINER_LABEL, TIMEOUT_EXIT, docker_control, remove_container
+from noema_ci.skills import replay_skills
 
 
 def worker_env(config, *, envcheck=False):
@@ -92,7 +93,7 @@ def run_one(task, config, root, out, work_root, *, url=None):
     cmd = [
         sys.executable,
         "-m",
-        "eval.run_ci_replay",
+        "noema_ci.eval.run_ci_replay",
         "worker",
         "--out",
         str(out),
@@ -291,7 +292,7 @@ def _check_one(task, config_path, config, root, work_root):
         cmd = [
             sys.executable,
             "-m",
-            "eval.run_ci_replay",
+            "noema_ci.eval.run_ci_replay",
             "worker",
             "--envcheck-config",
             str(config_path),
@@ -472,7 +473,7 @@ def report(out):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="noema ci replay")
+    parser = argparse.ArgumentParser(prog="noema-ci replay")
     commands = parser.add_subparsers(dest="action", required=True)
     for name in ("run", "worker", "report", "envcheck"):
         sub = commands.add_parser(name)

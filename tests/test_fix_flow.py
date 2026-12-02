@@ -3,11 +3,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents.ci.environment.workspace import run_git
-from agents.ci.environment.worktree_diff import worktree_patch
-from agents.ci.repair import fix_flow
-from agents.ci.repair.fix_flow import run_fix
-from agents.ci.repair.fix_state import BUDGET_KEYS, Budget, FixState
+from noema_ci.environment.workspace import run_git
+from noema_ci.environment.worktree_diff import worktree_patch
+from noema_ci.repair import fix_flow
+from noema_ci.repair.fix_flow import run_fix
+from noema_ci.repair.fix_state import BUDGET_KEYS, Budget, FixState
 
 
 class FixtureFlow:

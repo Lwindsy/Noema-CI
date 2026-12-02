@@ -9,7 +9,7 @@ description = "An LLM agent that repairs failing GitHub Actions runs behind dete
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "noema @ git+https://github.com/Lwindsy/Noema@c264218630a7dec6342042178abd56d90d955d41",
+    "noema @ git+https://github.com/Lwindsy/Noema@cbc091179f4a91854c0514034e36dd7c3f6be98f",
     "PyYAML>=6.0.3",
     "pyarrow",
 ]

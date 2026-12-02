@@ -28,6 +28,7 @@
 | 0.2.12 | 2026-12-02 | FR-EVAL-7：预先登记统计结果的解读规则（在测试集上运行任何修复之前）。起因：测试集有效性检查后可用任务集中在少数仓库。 |
 | 0.2.13 | 2026-12-02 | FR-SKL-5：仓库按项目算，同一上游项目的多个 fork 算同一个仓库（用户决定）。起因：测试集可用任务自带的仓库名有 18 个，实际是 12 个项目。 |
 | 0.2.14 | 2026-12-02 | 6.3、6.4 同步 W3 实现新增的字段和回放配置键（skill 的 `repo`、`global_from`；结果的注入、共用、归因原始数据、CI 确认、skill 花费和耗时）。 |
+| 0.2.15 | 2026-12-03 | 代码迁到本仓库后的同步：包名 `noema_ci`、命令 `noema-ci`，Noema 运行时为钉住提交号的依赖（2.1、7.1、FR-ACT-1）。新增 FR-REP-8（本地环境的规划规则，W3 的通用修复）和 FR-EVAL-16（冻结前的环境空跑）；FR-REP-2 写明离线实验的容器资源；FR-EVAL-4、NFR-COST-1 和第 8 节的任务数改为主实验实际使用的 104 条。 |
 
 ---
 
@@ -99,13 +100,13 @@ Noema CI 是一个**练手和简历项目**，不是商业产品。需求取舍�
 
 ### 2.1 与 Noema 运行时的关系
 
-Noema CI 构建在现有的 Noema 运行时之上，不另起炉灶。
+Noema CI 构建在现有的 Noema 运行时之上，不另起炉灶。代码放在独立仓库 `Noema-CI`（包名 `noema_ci`，命令 `noema-ci`），Noema 运行时作为钉住提交号的依赖安装（用户决定，2026-12-02）；每次实验所用的两个提交号写在冻结单和运行结果里。
 
 | 类别 | 内容 |
 |---|---|
 | 原样复用 | Agent 主循环与流式调用、读写文件工具（含"先读后写"和 mtime 校验）、prompt cache、成本统计与预算上限（`pricing.py`、`--max-cost`、`--max-turns`）、子 agent、Anthropic / OpenAI 两种协议与 `APIKEY` / `API` 配置 |
 | 改造复用 | 权限系统与 `shell_safety` → CI 策略；`retrieve_relevant_skills` → 按失败签名两级打分检索；`online_ingest` → 以"修复过程 + CI 判定"为输入；`online_skill_eval` → 时间顺序回放实验；`eval/run_gaia.py` → CI 修复回放评测框架 |
-| 新增（`agents/ci/`） | GitHub 客户端、失败档案、语言适配器、复现后端、分诊、策略检查、审查 agent、修复状态对象、`noema ci` 命令行入口、GitHub Action 封装 |
+| 新增（`src/noema_ci/`） | GitHub 客户端、失败档案、语言适配器、复现后端、分诊、策略检查、审查 agent、修复状态对象、`noema-ci` 命令行入口、GitHub Action 封装 |
 | 本场景不使用 | REPL、计划模式（CI 中没有人在线审批，改用假设记录，ADR-015）、交互式审批、长期记忆（作用由 skill 库取代）。代码保留，CI 流程不调用 |
 
 ### 2.2 运行形态
@@ -204,7 +205,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 
 | ID | 需求 | 优先级 | 周 | 验证 |
 |---|---|---|---|---|
-| FR-ING-1 | `noema ci fix --repo <owner/name> --run-id <id>` 拉取 run 元数据（`head_sha`、`head_branch`、`head_repository`、workflow 文件路径、`run_attempt`、`conclusion`）以及失败的 job 和 step | Must | W4 | T |
+| FR-ING-1 | `noema-ci fix --repo <owner/name> --run-id <id>` 拉取 run 元数据（`head_sha`、`head_branch`、`head_repository`、workflow 文件路径、`run_attempt`、`conclusion`）以及失败的 job 和 step | Must | W4 | T |
 | FR-ING-2 | 离线模式：从任务文件（§6.1）读取仓库、提交和日志快照，不访问 GitHub 日志接口 | Must | W1 | T |
 | FR-ING-3 | 事件驱动：`workflow_run` 事件 `completed` 且 `conclusion == failure` 时调用 FR-ING-1（ADR-009） | Must | W4 | D |
 | FR-ING-4 | 防循环第一层：workflow 的触发条件排除以 `noema/fix-` 开头的分支（ADR-009） | Must | W4 | T |
@@ -243,12 +244,13 @@ CI 失败（workflow_run，防循环：ADR-009）
 | ID | 需求 | 优先级 | 周 | 验证 |
 |---|---|---|---|---|
 | FR-REP-1 | 复现后端接口：`prepare(task) -> Env`、`run(env, cmd, timeout) -> (exit_code, output)`、`cleanup(env)` | Must | W1 | T |
-| FR-REP-2 | Docker 后端：每个任务一个容器，用完即弃；镜像由适配器的 `env_spec` 决定；把检出目录挂载进容器；用命名卷缓存依赖；每条命令有超时 | Must | W1 | T |
+| FR-REP-2 | Docker 后端：每个任务一个容器，用完即弃；镜像由适配器的 `env_spec` 决定；把检出目录挂载进容器；用命名卷缓存依赖；每条命令有超时。离线实验的容器限制为内存 8 GB、4 核、进程数 4096，一次只跑一个任务，各组共用同一配置（用户决定，2026-12-02；原来的 2 GB、2 核、256 个进程在彩排中使依赖安装被内存和进程数限制打断） | Must | W1 | T |
 | FR-REP-3 | 容器内不出现宿主机凭据：不挂载 home 目录，不传入 `GITHUB_TOKEN`、PAT 或 LLM key（ADR-004） | Must | W1 | T |
 | FR-REP-4 | 容器网络与 agent 网络分开管理（ADR-004），采用"只在准备阶段联网"（W2 第 4 项决定）：`env_spec` 给出的准备步骤是 workflow 自己的命令，在 agent 改动之前的失败提交上联网执行，全部执行完就断网；之后的复现命令、agent 的命令和全部闸门都离线。workflow 配了 PyPI 回放代理的任务，准备阶段由流程代码临时启动代理容器（按摘要固定镜像、不挂载目录、不带凭据、限制资源），装完删除后再断网。候选改动修改了依赖声明文件时不联网重装（见 FR-GATE-2） | Must | W2 | T |
 | FR-REP-5 | 修复前复现（ADR-001）：断网后在容器中运行复现命令两次，两次都失败（不是超时），并且每次的输出中由适配器提取的错误签名至少有一个与失败档案中的签名相同，才判为"已复现"。比较签名时不看工具名部分，因为同一个错误在 CI 日志和本地输出里可能被识别成不同的工具。宁可少判"已复现"：失败步骤本身需要联网、档案中没有可比较的签名等情况都判为"本地未复现"。离线实验中，本地未复现的任务照常修复，跳过内循环，由外循环判定，结果记"本地未复现"；FR-DATA-9 已在真实 CI 上确认基线重现，学习门槛（FR-SKL-2）中的"修复前已复现"以此为准（W2 第 6 项决定）。在线模式不变：确认失败稳定出现后才进入修复 | Must | W2 | T |
 | FR-REP-6 | 外循环后端（离线）：把修复推送到评测 fork 的专用分支，在 GitHub 托管 runner 上运行原 workflow 并轮询结果；提供批量为 fork 启用 Actions 的脚本或检查清单 | Must | W2 | T / I |
 | FR-REP-7 | 离线评测的 workflow：按 CRB 官方做法，推送前由**流程代码**（不是 agent）在 agent 的改动之后，用数据集中的标准化 workflow 覆盖仓库里的 workflow（改为 `on: push`，删除其余 workflow），并把 `runs-on` 中的 `ubuntu-latest` 替换为 `ubuntu-24.04`。替换的原因是 `ubuntu-latest` 会随时间指向不同的镜像：数据集录制时（2026 年 6–8 月）它指向 24.04，后来改为指向 26.04，而 26.04 上没有 Python 3.8/3.9，开发集中约 36% 的任务会因此无法重现原来的失败。显式写明的其他镜像保持不变，每条结果记录实际使用的镜像。因此离线评测用的 token 需要 workflow 权限，且只能访问评测组织。agent 仍然不能修改 workflow（FR-FIX-2、FR-POL-1）。每次外循环使用唯一的分支名，不 force push | Must | W1 | T |
+| FR-REP-8 | 本地环境的规划（`env_spec`）：按存档的 workflow 定位失败的作业、矩阵取值和失败的步骤，把之前的步骤变成准备命令，把失败的步骤变成复现命令。规则只以 workflow 的内容、action 的名字和输入为条件，不以仓库名或任务为条件。（1）表达式按 GitHub 的语义求值，求值结果可以是“不知道”，只有结果不依赖未知值时才给出确定值；（2）步骤的 `if` 为真保留、为假跳过、不知道则放弃规划；（3）动态矩阵的取值从记录的作业名反推，推不出的键保持未知；（4）触发事件按真实判定所用的 `push` 求值（FR-REP-7）；（5）仓库内的组合 action 展开成它的步骤；只影响缓存、上传的 action 跳过；`astral-sh/setup-uv` 和作为失败步骤的常见检查 action（`pre-commit/action`、`psf/black`、`astral-sh/ruff-action`、`codespell-project/actions-codespell`、`crate-ci/typos`）换成等价的命令；（6）其余无法等价表达的情况（其他安装类 action、服务容器、非 Linux runner、可复用 workflow、需要 secret 的步骤等）放弃规划，记为 `blocked` 并写明原因，任务照 FR-REP-5 的“本地未复现”处理。原则是宁可放弃，不搭出和真实 CI 不一样的环境。披露：支持哪些 action 时参考过测试集上各类放弃原因的条数（只有计数，没有看测试集的 workflow、日志和修复结果） | Must | W3 | T |
 
 未能确定唯一 Python 版本时，本地环境默认使用含 git 和构建工具的 python:3.12 镜像；当失败步骤直接运行可识别的 pre-commit 检查时，准备阶段尽力预装钩子环境，记录退出结果后继续断网复现。离线实验可在冻结配置的 `action_pins` 中以 `owner/name@ref` 对应完整提交号。准备阶段从该提交确定检查工具版本。基线失败运行的步骤观测只补充顶层前置步骤无法求值的条件。须唯一匹配失败作业、按顺序对齐全部步骤及失败位置，并交叉核对可判定的条件；任一矛盾即整题回退到静态规划。作业定位使用归档身份；本地规划按外循环实际推送的 workflow 取该行的矩阵值，供步骤条件和命令渲染使用。本地环境不恢复缓存，缓存步骤的 cache-hit 优先按本地未命中求值；若空串与字符串 false 均可能，只采用两种取值一致的结论。采用的提交号、观测步号与结论或矛盾原因记录在环境规划的 `notes` 中。
 
@@ -355,7 +357,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | FR-EVAL-1 | 回放框架：每个任务使用独立的工作区和容器；支持并发 worker 和断点续跑；结构沿用 `eval/run_gaia.py`；按时间顺序处理同一实验组内的任务。任务没有可用的评测 fork 时在开工前报错，不调用模型，不计入成功率的分母 | Must | W2 | T |
 | FR-EVAL-2 | 预实验（在开发集上）：① 用正式的 `no-skill` 流水线、Haiku 5.5 修 20 个失败，成功率低于 10%（不超过 2 个）则判定存在地板效应，需要调整方案，W2 末进行；② 抽样检查参考修复今天能否通过 CI，并测量每次外循环的耗时，W1 进行。参考修复跑两种：修复提交（主要结果）和数据集的 `diff` 列（对照，只用能原样应用的任务）。另外推送不带修复的失败提交作为基线，确认它今天仍然失败。判断标准在跑之前就固定（ADR-012）。预实验①的样本取自开发集有效性检查（FR-DATA-9）中最先确认可用的任务，可能偏向 CI 较短的任务，报告中注明；跑之前规定：修好 ≤2 个判定存在地板效应，≥6 个判定不存在，3–5 个不下结论，等开发集检查全部完成后，从全部可用任务中按同一规则重新抽 20 个再跑一次，以第二次为准 | Must | W1–W2 | E |
 | FR-EVAL-3 | 三个实验组（ADR-013）：`no-skill`、`repo-skill`（按仓库存储）、`layered-skill`（分层存储）。三组只有 skill 设置不同，其余组件完全相同。带 skill 的组只从本组通过全部闸门的修复中学习 skill，不使用其他组的修复（ADR-017） | Must | W3 | E |
-| FR-EVAL-4 | 执行方式（ADR-017）：所有组都按时间跑完测试集的全部 385 条；带 skill 的组对某个失败检索不到可注入的 skill 时，直接共用 `no-skill` 组的结果（共用的结果也算作本组的结果，可以从中学习），只有注入了 skill 才单独运行。统计分析使用全部 385 条，同时报告整体提升、注入子集上的提升和注入比例 | Must | W3 | E |
+| FR-EVAL-4 | 执行方式（ADR-017）：所有组都按时间跑完主实验任务集的全部任务。主实验任务集共 104 条、11 个项目：测试集 385 条经 FR-DATA-9 检查后可用 127 条，再去掉 litellm 的 23 条（它的评测仓库被 GitHub 的推送保护拦截，无法推送；用户决定，2026-12-02）；带 skill 的组对某个失败检索不到可注入的 skill 时，直接共用 `no-skill` 组的结果（共用的结果也算作本组的结果，可以从中学习），只有注入了 skill 才单独运行。统计分析使用全部 104 条，同时报告整体提升、注入子集上的提升和注入比例 | Must | W3 | E |
 | FR-EVAL-5 | 主比较：`no-skill` 对 `layered-skill`，用 McNemar 检验，显著性标准 p < 0.05。主指标是修复成功率。另外两对比较是探索性结果，报告时注明（ADR-013） | Must | W3 | E |
 | FR-EVAL-6 | 预先定好的次要指标：单任务成本、修复时间，同样做统计检验；不得跑完以后再挑指标（ADR-007） | Must | W3 | E |
 | FR-EVAL-7 | 统计报告：按仓库的宏平均；按仓库分簇的 bootstrap 置信区间；去掉 agno（占测试集 21.8%）后的敏感性分析；每个仓库的 skill 数量随时间变化的曲线；结果不显著时如实报告（ADR-007、调研 Q4）。解读规则（2026-12-02 预先登记，在测试集上运行任何修复之前）：结论以 FR-EVAL-5 的 McNemar 检验为准，不另加分层或聚类修正的检验；同时报告按仓库聚类的 bootstrap 区间，并逐个去掉可用任务最多的三个仓库重算（按目前的清单是 axolotl、litellm、conan；其中有仓库最终不能运行时，取实际参与的任务中最多的三个）；McNemar 显著但聚类区间包含 0，或去掉其中任何一个仓库后结论翻转时，结论写为“对仓库聚类不稳健”。有效性检查之后可用任务集中在大约 12 个仓库，这么少的簇上 bootstrap 区间只是近似，报告中注明。agno 在有效性检查后没有可用任务，原定“去掉 agno”的分析由上述逐个去掉代替 | Must | W3 | E |
@@ -367,6 +369,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | FR-EVAL-13 | 报告自动生成 Markdown 表格，写入 `eval/runs/`；记录模型 ID、配置、代码提交和数据集版本，同一配置可以重跑 | Must | W3 | T / I |
 | FR-EVAL-14 | 跨模型复现：用一个价位与 Haiku 5.5 相近的 GPT 模型（目前定为 `gpt-6-luna`）在同一批可用任务上重跑主比较（`no-skill` 对 `layered-skill`），检验结论换了模型家族后是否仍然成立；W3 时间紧时可以缩小规模或推迟到 W4（ADR-012，11.1 第 4 项） | Must | W3 | E |
 | FR-EVAL-15 | 主实验模型的选择（2026-12-01 规定，在看任何测试集修复结果之前）：主实验模型只在开发集上选。标准：用正式的 `no-skill` 流水线在开发集同一批 20 条任务上的成功率落在 30%–60%（6–12 条）。理由：成功率过高时 skill 的提升空间小（天花板效应）；过低时失败多半是因为不会使用工具，skill 帮不上（地板效应）。做法：先看修好审查材料之后 Haiku 5.5 的重跑结果，落在区间内就沿用 Haiku 5.5；高于 60% 时，在同一批任务上试跑更弱、价位不高于 Haiku 5.5 的候选模型（候选和价格先探测核实，经用户确认后再试跑），取落在区间内的模型，有多个时取成功率最接近 45% 的；都不在区间内时由用户决定。选定后才在测试集上运行。报告写明选择过程和每个候选在开发集上的结果，结论表述为“在该模型上 skill 是否有效”，能否换模型复现由 FR-EVAL-14 检验 | Must | W2–W3 | E |
+| FR-EVAL-16 | 环境空跑（用户决定，2026-12-02）：冻结之前，对主实验任务集只做本地环境的搭建（`noema-ci replay envcheck`），不调用模型、不推送、不读取任何凭据，和正式回放共用同一段准备代码。输出只有统计：各状态的条数、放弃规划的原因分类、按评测仓库的交叉表。空跑不产生任何修复结果，三组共用同一套环境，不影响组间比较。根据空跑结果只做通用的修复（FR-REP-8）；统计写进冻结单 | Must | W3 | T / E |
 
 **FR-EVAL-15 的选择结果（2026-12-02）。** 五个模型用正式的 `no-skill` 流水线跑了开发集的同一批 20 条任务。每次运行里修复和审查用同一个模型，都不开推理（`gpt-5-nano` 不能关，用最低档 `minimal`），单题花费上限 $0.20。价格是每 1M token 的输入 / 输出价，2026-12-01 在官方页面核实；价格条件指“不高于 Haiku 5.5”。
 
@@ -392,7 +395,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 
 | ID | 需求 | 优先级 | 周 | 验证 |
 |---|---|---|---|---|
-| FR-ACT-1 | 仓库根目录提供 composite 类型的 `action.yml`，通过 `pip install "${{ github.action_path }}"` 安装 Noema 并调用 `noema ci fix` | Must | W4 | D |
+| FR-ACT-1 | 仓库根目录提供 composite 类型的 `action.yml`，通过 `pip install "${{ github.action_path }}"` 安装 Noema CI（连同钉住的 Noema 运行时）并调用 `noema-ci fix` | Must | W4 | D |
 | FR-ACT-2 | 提供示例 workflow 文件和安装说明：`workflow_run` 触发、排除 `noema/fix-*` 分支、最小权限、需要的 secret（LLM API key、PAT） | Must | W4 | I |
 | FR-ACT-3 | 演示仓库：提交一个会让 CI 失败的改动，录制"自动开 PR → CI 变绿"的过程，做成 GIF 放进 README | Must | W4 | D |
 
@@ -407,7 +410,7 @@ CI 失败（workflow_run，防循环：ADR-009）
 | NFR-SEC-3 | 安全 | agent 的文件工具只能访问工作目录，先解析真实路径再检查，防止符号链接逃逸（ADR-004） |
 | NFR-SEC-4 | 安全 | 推送只针对 `noema/fix-*` 分支；不 force push，不修改默认分支 |
 | NFR-SEC-5 | 安全 | 离线回放和在线修复都启用容器隔离和最小权限（ADR-010） |
-| NFR-COST-1 | 成本 | 预算分配（ADR-012）：至少一半留给开发调试；主实验（`gpt-5.4-nano`，见 D-7）`no-skill` 组 385 次修复，带 skill 的两组只在注入了 skill 的失败上单独运行，最多再加 2 × 385 次，预计总花费不超过 $50；Sonnet 5.5 展示预计 $15 以内 |
+| NFR-COST-1 | 成本 | 预算分配（ADR-012）：至少一半留给开发调试；主实验（`gpt-5.4-nano`，见 D-7）`no-skill` 组 104 次修复，带 skill 的两组只在注入了 skill 的失败上单独运行，最多再加 2 × 104 次，预计总花费不超过 $50；Sonnet 5.5 展示预计 $15 以内 |
 | NFR-COST-2 | 成本 | 代码中设置花费上限：每次运行累计实际花费，超过上限就停止 |
 | NFR-COST-3 | 成本 | 每个任务记录输入、输出、缓存写入、缓存读取的 token 数和费用；报告给出单任务成本和单次成功修复的成本 |
 | NFR-PERF-1 | 性能 | 单任务受 FR-FIX-5 的预算限制；回放框架支持并发，并发数受 GitHub 托管 runner 的并发上限约束 |
@@ -571,11 +574,12 @@ verify: "pytest tests/test_x.py"
 
 | 命令 | 用途 |
 |---|---|
-| `noema ci fix --repo <owner/name> --run-id <id> [--mode comment\|suggest\|pr] [--model <m>] [--triage-model <m>] [--review-model <m>] [--max-cost <usd>] [--dry-run]` | 在线处理一次失败运行 |
-| `noema ci import-crb --out <dir>` | 导入 CRB，生成任务文件并划分开发集和测试集 |
-| `noema ci pilot --tasks <dev-set>` | 运行预实验（FR-EVAL-2） |
-| `noema ci replay --tasks <path> --arms no-skill,repo-skill,layered-skill [--workers N] [--resume <run-dir>]` | 离线回放评测 |
-| `noema ci report <run-dir>` | 生成评测报告和统计检验 |
+| `noema-ci fix --repo <owner/name> --run-id <id> [--mode comment\|suggest\|pr] [--model <m>] [--triage-model <m>] [--review-model <m>] [--max-cost <usd>] [--dry-run]` | 在线处理一次失败运行 |
+| `noema-ci import-crb --out <dir>` | 导入 CRB，生成任务文件并划分开发集和测试集 |
+| `noema-ci pilot --tasks <dev-set>` | 运行预实验（FR-EVAL-2） |
+| `noema-ci replay --tasks <path> --arms no-skill,repo-skill,layered-skill [--workers N] [--resume <run-dir>]` | 离线回放评测 |
+| `noema-ci report <run-dir>` | 生成评测报告和统计检验 |
+| `noema-ci replay envcheck --config <file> --import-dir <dir> --out <dir> --workspace-root <dir>` | 只搭建本地环境并输出统计（FR-EVAL-16） |
 
 ### 7.2 GitHub REST API
 
@@ -621,7 +625,7 @@ verify: "pytest tests/test_x.py"
 | 审查一致率 | 审查 agent 盲审结论与假设记录一致的比例 |
 | 单任务成本 / 单次修复成本 | 总费用 ÷ 任务数；总费用 ÷ `fixed` 数 |
 | 耗时 | 每个任务的墙钟时间（中位数和 P90） |
-| skill 收益 | 主比较中两组修复成功率之差，用 McNemar 检验，报告 p 值和分簇 bootstrap 置信区间；分别报告全部 385 条上的差和注入子集上的差 |
+| skill 收益 | 主比较中两组修复成功率之差，用 McNemar 检验，报告 p 值和分簇 bootstrap 置信区间；分别报告全部 104 条上的差和注入子集上的差 |
 | skill 注入率 | 带 skill 的组中，确实注入了 skill 的失败所占比例 |
 | skill 产量 | 每个仓库随时间累积的候选和正式 skill 数 |
 

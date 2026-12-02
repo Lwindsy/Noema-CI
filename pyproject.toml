@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "noema-ci"
+version = "0.1.0"
+description = "An LLM agent that repairs failing GitHub Actions runs behind deterministic safety gates, built on the Noema runtime."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "noema @ git+https://github.com/Lwindsy/Noema@c264218630a7dec6342042178abd56d90d955d41",
+    "PyYAML>=6.0.3",
+    "pyarrow",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4", "ruff==0.17.4"]
+
+[project.scripts]
+noema-ci = "noema_ci.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["local-data", "data"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B"]
+ignore = [
+    "E501",   # Long string literals and comments; the formatter already wraps code.
+    "E731",   # Lambda assignments; rewriting them as functions is not a pure formatting change.
+    "E741",   # Short variable names such as `l`; renaming is out of scope.
+    "B023",   # Closures over loop variables; changing capture semantics would change behaviour.
+    "B905",   # zip() without strict=; adding strict= would change behaviour.
+    "UP031",  # %-formatting; rewriting it could change output.
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["noema_ci", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["src", "."]

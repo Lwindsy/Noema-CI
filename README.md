@@ -116,6 +116,7 @@ Each command takes `--help`. A replay run is driven by a JSON configuration: spl
 | Prepare evaluation forks | `noema-ci forks plan` / `apply` / `check` |
 | Check that reference fixes still pass CI | `noema-ci pilot sample` / `preflight` / `run` / `report` |
 | Dataset validity sweep | `noema-ci validity run` / `report` |
+| Baseline step outcomes for replay | `noema-ci validity steps --results <results.jsonl> --out <import-dir>/baseline_steps` |
 | Container-free environment check | `noema-ci replay envcheck --config ... --import-dir ... --out ... --workspace-root ...` |
 | Replay one arm (resumable) | `noema-ci replay run --config ... --import-dir ... --out ... --workspace-root ...` |
 | Paired statistics | `python -m noema_ci.eval.ci_stats <baseline-run> <comparison-run>... --import-dir ... --out ...` |

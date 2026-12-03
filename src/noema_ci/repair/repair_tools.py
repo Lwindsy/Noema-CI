@@ -231,6 +231,7 @@ class RepairTools:
         env,
         *,
         test_runner=None,
+        command_wrapper=None,
         clean_output=None,
         skill_lookup=None,
         skills_injected=(),
@@ -242,6 +243,7 @@ class RepairTools:
             raise ValueError("Expected a workspace directory")
         self.state, self.backend, self.env = state, backend, env
         self.test_runner, self.skill_lookup = test_runner, skill_lookup
+        self.command_wrapper = command_wrapper
         self.skills_injected = frozenset(skills_injected or ())
         self.declared_skills = None
         self.clean_output = clean_output
@@ -654,6 +656,8 @@ class RepairTools:
     def _run_command(self, cmd, timeout=None):
         if not cmd.strip():
             raise ValueError("cmd must not be blank")
+        if self.command_wrapper:
+            cmd = self.command_wrapper(cmd)
         code, output = self.backend.run(
             self.env, cmd, min(timeout or self.limits.default_timeout, self.limits.max_timeout)
         )

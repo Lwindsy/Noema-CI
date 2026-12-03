@@ -375,7 +375,7 @@ def test_failed_proxy_install_reaches_repair_and_review(trial, tmp_path, env, mo
     )
     monkeypatch.setattr(local_env, "wayback", lambda *_: nullcontext("http://172.17.0.5:8080"))
     backend = Mock()
-    backend.run.side_effect = [(1, "Install failed"), (0, "offline command completed")]
+    backend.run.side_effect = [(1, "Install failed"), (0, "FLAG=ready\0/tools\0"), (0, "offline command completed")]
     monkeypatch.setattr(local_env, "DockerBackend", Mock(return_value=backend))
     script = [
         call("run_command", cmd="pwd"),
@@ -399,7 +399,9 @@ def test_failed_proxy_install_reaches_repair_and_review(trial, tmp_path, env, mo
     assert result["model_calls"] == len(script), result["reason"]
     record = json.loads((out / "local_env.json").read_bytes())
     assert record["status"] == "setup_failed" and record["used_proxy"] and record["setup"][0]["exit_code"] == 1
-    assert [c[0] for c in backend.method_calls] == ["prepare", "run", "offline", "run", "cleanup"]
+    assert [c[0] for c in backend.method_calls] == ["prepare", "run", "run", "offline", "run", "cleanup"]
+    cmd = backend.run.call_args.args[1]
+    assert "FLAG=ready" in cmd and "/tools" in cmd and all(name + "=" in cmd for name in local_env.FILE_COMMANDS)
     requests = json.dumps(mock.requests)
     assert "not fully installed" in requests and "offline command completed" in requests
     assert result["gates"] == dict(policy="pass", inner="skipped", review="pass", outer="pass")

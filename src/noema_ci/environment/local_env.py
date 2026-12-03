@@ -33,6 +33,27 @@ from .worktree_diff import worktree_patch
 
 WAYBACK = "ghcr.io/waleko/pypi-wayback@sha256:9f8e60cb4dcc03e5e27b37bacc809492e755ad39b95641aa9d90db3127cd36fd"
 NO_DOSSIER_SIGNATURE = "The dossier contains no error signature to compare."
+FILE_COMMANDS = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
+
+
+def _env_pairs(contents):
+    lines = iter(contents.removeprefix("\ufeff").split("\n"))
+    for line in filter(None, lines):
+        fields = re.split(r"(<<|=)", line, maxsplit=1)
+        if len(fields) != 3 or not fields[0] or (fields[1] == "<<" and not fields[2]):
+            raise ValueError("Invalid GITHUB_ENV entry: expected NAME=value or NAME<<delimiter.")
+        name, operator, value = fields
+        if operator == "<<":
+            body = []
+            for line in lines:
+                if line == value:
+                    break
+                body.append(line)
+            else:
+                raise ValueError("Missing GITHUB_ENV closing delimiter.")
+            value = "\n".join(body)
+        if not name.startswith(("GITHUB_", "RUNNER_")) and name.upper() != "NODE_OPTIONS":
+            yield name, value
 
 
 class ProxyCleanupError(DockerError):
@@ -158,6 +179,7 @@ class LocalEnvironment:
         self.backend = self.env = self.snapshot = None
         self.baselines = {}
         self.spec = {}
+        self.files, self.exports, self.prepend_path = {}, {}, []
         status = "none" if self.options["kind"] == "none" else "not_started"
         self.record = dict(
             status=status, image=None, blockers=[], notes=[], setup=[], reproduction=[], used_proxy=False
@@ -204,11 +226,19 @@ class LocalEnvironment:
                         host = urlsplit(url).hostname
                         trusted_hosts = {"PIP_TRUSTED_HOST": host, "UV_INSECURE_HOST": host}
                     for step in self.spec["setup"]:
-                        cmd = self._command(step["run"], step["env"] | trusted_hosts, step["working_directory"])
+                        cmd = self.command(step["run"], step["env"] | trusted_hosts, step["working_directory"])
                         if url:
                             cmd = re.sub(re.escape(proxy) + r"(?![\w.:-])", url, cmd)
                         observation = self._observe(cmd, network=True)
-                        self.record["setup"].append(dict(name=self.clean(step["name"])[:4000], **observation))
+                        observation["name"] = self.clean(step["name"])[:4000]
+                        self.record["setup"].append(observation)
+                        # ActionRunner processes file commands in finally, including on a failed optional step.
+                        try:
+                            self._read_files()
+                        except Exception as exc:
+                            observation["exit_code"] = observation["exit_code"] or 1
+                            observation["output"] = self.clean(f"{observation['output']}\n{exc}")[-4000:]
+                            return
                         if observation["exit_code"] != 0 and not step.get("best_effort"):
                             return
             except ProxyCleanupError:
@@ -221,14 +251,11 @@ class LocalEnvironment:
         self.snapshot = TemporaryDirectory(dir=work.parent)
         self.base_view = Path(self.snapshot.name) / "base"
         shutil.copytree(work, self.base_view, symlinks=True)
-        self.repro = self._command(
-            self.spec["repro_command"], self.spec["repro_env"], self.spec["repro_working_directory"]
-        )
         signatures = _diagnostic_keys(dossier["errors"])
         runs = self.record["reproduction"]
         for _ in range(2):
             with _view(work, self.base_view):
-                runs.append(self._observe(self.repro, network=False, signatures=signatures))
+                runs.append(self._observe(self._repro_command(), network=False, signatures=signatures))
         reproduced = all(r["signature_matched"] and r["exit_code"] not in (None, 0, TIMEOUT_EXIT) for r in runs)
         self.record["status"] = "reproduced" if reproduced else "not_reproduced"
         if not signatures:
@@ -236,10 +263,45 @@ class LocalEnvironment:
         elif not all(r["signature_matched"] for r in runs):
             self.record["notes"].append("At least one local run did not match a dossier error signature.")
 
-    def _command(self, script, overrides, directory):
-        variables = {**self.spec["env"], **overrides}
-        command = shlex.join(["env", "--", *(f"{k}={v}" for k, v in variables.items()), "/bin/sh", "-ec", script])
-        return f"cd -- {shlex.quote(directory)} && {command}" if directory else command
+    def _repro_command(self):
+        return self.command(self.spec["repro_command"], self.spec["repro_env"], self.spec["repro_working_directory"])
+
+    def command(self, script, overrides=None, directory=None, *, errexit=True):
+        if not self.spec:
+            return script
+        # FileCommandManager replaces the previous step's files with fresh empty files under the runner temp dir.
+        init = ["rm -f -- " + " ".join(self.files.values())] if self.files else []
+        prefix = f"/tmp/noema-{uuid4().hex}-"
+        self.files = {name: prefix + name for name in FILE_COMMANDS}
+        init.append("(umask 077 && touch -- " + " ".join(self.files.values()) + ")")
+        if directory:
+            init.append("cd -- " + shlex.quote(directory))
+        # StepsRunner overlays step env on global env, which file commands update after workflow/job env.
+        variables = self.spec["env"] | self.exports | (overrides or {}) | self.files
+        if self.prepend_path:
+            prefix = shlex.quote(":".join(self.prepend_path))
+            script = f'export PATH={prefix}"${{PATH:+:$PATH}}"\n{script}'
+        env = shlex.join(["env", "--", *(f"{k}={v}" for k, v in variables.items())])
+        shell = shlex.join(["/bin/sh", "-ec" if errexit else "-c", script])
+        return " && ".join([*init, env + " " + shell])
+
+    def _read_files(self):
+        files = f"{self.files['GITHUB_ENV']} {self.files['GITHUB_PATH']}"
+        cmd = f'for f in {files}; do if [ -e "$f" ]; then cat -- "$f" || exit 1; fi; printf \'\\0\'; done'
+        code, data = self.backend.run(self.env, cmd, self.inner["setup_timeout_seconds"], network=True)
+        parts = data.split("\0")
+        if code or len(parts) != 3 or parts[-1]:
+            raise ValueError("Could not read complete GITHUB_ENV and GITHUB_PATH files.")
+        paths = list(filter(None, re.split(r"\r\n|\r|\n", parts[1].removeprefix("\ufeff"))))
+        self.prepend_path = list(dict.fromkeys([*reversed(paths), *self.prepend_path]))
+        exports = {}
+        try:
+            exports.update(_env_pairs(parts[0]))
+        finally:
+            self.exports.update(exports)
+            if exports or paths:
+                note = f"GITHUB_ENV names: {', '.join(exports) or '(none)'}. GITHUB_PATH entries: {len(set(paths))}."
+                self.record["notes"].append(self.clean(note)[:4000])
 
     def _observe(self, cmd, *, network, signatures=None):
         start = monotonic()
@@ -277,8 +339,8 @@ class LocalEnvironment:
 
     def _tests(self, selection, *, baseline=False):
         cmd = self.adapter.run_tests(selection, report_passes=baseline)
-        if cmd and self.spec.get("env"):
-            cmd = self._command(cmd, {}, None)
+        if cmd:
+            cmd = self.command(cmd, errexit=bool(self.spec.get("env")))
         code, output = (
             (0, "")
             if cmd is None
@@ -316,7 +378,7 @@ class LocalEnvironment:
                 status="skipped", reason="Dependency declarations changed; the local environment is no longer reliable."
             )
         with _view(work, work):
-            repro = self._observe(self.repro, network=False)
+            repro = self._observe(self._repro_command(), network=False)
             if repro["exit_code"] is None:
                 return dict(status="error", reason=repro["output"])
             if repro["exit_code"]:

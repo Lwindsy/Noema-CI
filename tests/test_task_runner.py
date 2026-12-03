@@ -376,6 +376,7 @@ def test_failed_proxy_install_reaches_repair_and_review(trial, tmp_path, env, mo
     )
     monkeypatch.setattr(local_env, "wayback", lambda *_: nullcontext("http://172.17.0.5:8080"))
     backend = Mock()
+    backend.prepare_python_prefix.return_value = "Prepared Python prefix directories: /opt/python."
     backend.run.side_effect = [(1, "Install failed"), (0, "FLAG=ready\0/tools\0"), (0, "offline command completed")]
     monkeypatch.setattr(local_env, "DockerBackend", Mock(return_value=backend))
     script = [
@@ -400,7 +401,16 @@ def test_failed_proxy_install_reaches_repair_and_review(trial, tmp_path, env, mo
     assert result["model_calls"] == len(script), result["reason"]
     record = json.loads((out / "local_env.json").read_bytes())
     assert record["status"] == "setup_failed" and record["used_proxy"] and record["setup"][0]["exit_code"] == 1
-    assert [c[0] for c in backend.method_calls] == ["prepare", "run", "run", "offline", "run", "cleanup"]
+    assert [c[0] for c in backend.method_calls] == [
+        "prepare",
+        "prepare_python_prefix",
+        "run",
+        "run",
+        "offline",
+        "run",
+        "cleanup",
+    ]
+    assert backend.prepare_python_prefix.return_value in record["notes"]
     cmd = backend.run.call_args.args[1]
     assert "FLAG=ready" in cmd and "/tools" in cmd and all(name + "=" in cmd for name in local_env.FILE_COMMANDS)
     assert shlex.split(cmd)[-2] == "-c"
@@ -431,6 +441,7 @@ def test_docker_cleanup_failure_keeps_verdict_and_does_not_forward_credentials(t
 
     def repair(session, **kw):
         docker.return_value.offline.assert_called_once()
+        docker.return_value.prepare_python_prefix.assert_not_called()
         docker.return_value.run.assert_not_called()
         assert "not fully installed" in session.local_environment
         assert kw["gates"]["inner"](None, None, None) == dict(status="skipped", reason=cfg["inner"]["reason"])

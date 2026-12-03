@@ -500,19 +500,23 @@ def test_step_files_through_setup_reproduction_and_gate(trial, tmp_path, base_pa
     scratch = tmp_path / "runner-temp"
     scratch.mkdir()
 
-    def run(container, cmd, timeout, *, network=False):
-        assert network is backend.connected
-        if not cmd.startswith("for f in "):
-            assert all(f"{name}=/tmp/" in cmd for name in files)
+    def run_shell(cmd, timeout):
         cmd = cmd.replace("/tmp/noema-", shlex.quote(scratch.as_posix()) + "/noema-")
         # Run only the synthetic workflow in a child shell, with an isolated runner temp directory.
         completed = subprocess.run(
             [shell, "-c", "unset RUNNER_OS GITHUB_ACTIONS NODE_OPTIONS\nexport PATH=/bin:/usr/bin\n" + cmd],
             cwd=work,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             timeout=timeout,
         )
-        return completed.returncode, (completed.stdout + completed.stderr).decode()
+        return completed.returncode, completed.stdout.decode()
+
+    def run(container, cmd, timeout, *, network=False):
+        assert network is backend.connected
+        if not cmd.startswith("for f in "):
+            assert all(f"{name}=/tmp/" in cmd for name in files)
+        return run_shell(cmd, timeout)
 
     backend.run = run
     files = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
@@ -562,6 +566,11 @@ for f in "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" "$GITHUB_STATE"; do echo arbitr
     env.adapter.run_tests.return_value = offline + 'test "$VALUE" = from-file'
     verdict = env.gate(work, base, None)
     assert verdict["status"] == "pass" and verdict["test_results"]["passed"], verdict
+    for exit_code in (0, 23):
+        script = f"false\nprintf 'stdout\\n'\nprintf 'stderr\\n' >&2\nexit {exit_code}"
+        original = run_shell(script, 15)
+        assert original == (exit_code, "stdout\nstderr\n")
+        assert run(env.env, env.command(script, errexit=False), 15) == original
     notes = " ".join(env.record["notes"])
     assert "MULTI" in notes and "GITHUB_PATH entries: 2" in notes and "from-file" not in notes
 

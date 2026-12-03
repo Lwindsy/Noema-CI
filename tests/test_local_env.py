@@ -462,3 +462,24 @@ def test_prepare_reads_the_matching_baseline_steps_file(trial, tmp_path):
     (directory / "fixture.json").write_text(json.dumps(data), encoding="utf-8")
     prepare()
     assert env.adapter.env_spec.call_args.kwargs["baseline_steps"] == data
+
+
+@pytest.mark.parametrize("exit_code", [0, 1, 127])
+def test_optional_hook_setup_records_outcome_then_reproduces_offline(trial, exit_code):
+    env, backend, spec, _, _, prepare = trial
+    spec["setup"].append(
+        dict(spec["setup"][0], run="pre-commit install-hooks", name="Pre-install hooks", best_effort=True)
+    )
+    original = backend.run
+
+    def run(container, cmd, timeout, *, network=False):
+        if "install-hooks" in cmd:
+            assert network and backend.connected
+            return exit_code, "hook preparation output"
+        return original(container, cmd, timeout, network=network)
+
+    backend.run = run
+    prepare()
+    assert env.record["setup"][-1]["exit_code"] == exit_code
+    assert env.record["setup"][-1]["output"] == "hook preparation output"
+    assert env.record["status"] == "reproduced" and len(env.record["reproduction"]) == 2

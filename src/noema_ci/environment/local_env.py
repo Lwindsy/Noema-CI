@@ -209,7 +209,7 @@ class LocalEnvironment:
                             cmd = re.sub(re.escape(proxy) + r"(?![\w.:-])", url, cmd)
                         observation = self._observe(cmd, network=True)
                         self.record["setup"].append(dict(name=self.clean(step["name"])[:4000], **observation))
-                        if observation["exit_code"] != 0:
+                        if observation["exit_code"] != 0 and not step.get("best_effort"):
                             return
             except ProxyCleanupError:
                 raise

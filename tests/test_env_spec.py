@@ -1086,3 +1086,53 @@ jobs:
     ambiguous = text.replace("lint ${{ matrix.kind }}", "lint")
     spec = adapter.env_spec(locate(ambiguous, "lint", "Test"), None)
     assert "unresolved expression: ${{ matrix.os }}" in spec["blockers"]
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("pre-commit run --all-files", "pre-commit install-hooks"),
+        (
+            "pip install pre-commit && python -m pre_commit run --config='my hooks.yaml' -a",
+            "python -m pre_commit install-hooks --config 'my hooks.yaml'",
+        ),
+        (
+            "echo ready; python3 -m pre_commit run -chooks.yaml",
+            "python3 -m pre_commit install-hooks --config hooks.yaml",
+        ),
+        (
+            "# pre-commit run -c ignore.yml\npipx run pre-commit run -c lint.yml",
+            "pipx run pre-commit install-hooks --config lint.yml",
+        ),
+        ("echo pre-commit run", None),
+        ("echo '&&' pre-commit run", None),
+        ('printf "hello; pre-commit run"', None),
+        ("cat <<EOF\npre-commit run\nEOF", None),
+        ("python -m pre_commit install", None),
+        ("uv run pre-commit run", None),
+        ('pre-commit run --config "$HOOK_CFG"', None),
+        ("cd project && pre-commit run", None),
+    ],
+)
+def test_direct_hook_warmup_uses_only_literal_invocation(script, expected):
+    step = {"name": "Test", "run": script, "env": {"KEEP": "yes"}, "working-directory": "tools"}
+    spec = derive(json.dumps({"jobs": {"build": {"runs-on": "ubuntu-latest", "steps": [step]}}}))
+    assert spec["image"] == "python:3.12" and not spec["blockers"]
+    assert spec["repro_command"] == script
+    assert [s["run"] for s in spec["setup"]] == ([expected] if expected else [])
+    assert any("best-effort" in n for n in spec["notes"]) == bool(expected)
+    if expected:
+        (added,) = spec["setup"]
+        assert added["best_effort"] and added["env"] == step["env"] and added["working_directory"] == "tools"
+
+
+def test_hook_warmup_uses_only_the_failed_composite_leaf(tmp_path):
+    composite(tmp_path, "local", [{"run": "echo setup"}, {"run": "pre-commit run --config ci.yml", "shell": "bash"}])
+    spec = action_spec("./local", failed=True, repo=tmp_path)
+    assert [s["run"] for s in spec["setup"]] == ["echo setup", "pre-commit install-hooks --config ci.yml"]
+    assert spec["repro_command"].startswith("bash ") and "pre-commit run --config ci.yml" in spec["repro_command"]
+    action = action_spec("pre-commit/action@v3", failed=True)
+    assert [s["run"] for s in action["setup"]] == ["python -m pip install pre-commit", "pre-commit install-hooks"]
+    assert not any(s.get("best_effort") for s in action["setup"])
+    earlier = action_spec("psf/black@24.4.0", failed=True, before=[{"run": "pre-commit run"}])
+    assert not any(s.get("best_effort") for s in earlier["setup"])

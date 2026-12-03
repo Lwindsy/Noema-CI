@@ -192,15 +192,70 @@ def _typos(inputs, ref, repo):
     return [install], run
 
 
-def _pre_commit_hooks(inputs):
-    hooks = ["pre-commit", "install-hooks"]
-    words = shlex.split(inputs["extra_args"])
+def _pre_commit_hooks(words, prefix=("pre-commit",), *, literal=False):
+    hooks = [*prefix, "install-hooks"]
     for i, word in enumerate(words):
+        if literal and word == "--":
+            break
         if word in ("-c", "--config") and i + 1 < len(words):
-            hooks.extend(["--config", words[i + 1]])
+            config = words[i + 1]
         elif word.startswith("--config="):
-            hooks.extend(["--config", word.partition("=")[2]])
+            config = word.partition("=")[2]
+        elif literal and word.startswith("-c"):
+            config = word[2:].removeprefix("=")
+        elif literal and word == "--config":
+            return None
+        else:
+            continue
+        if literal and (not config or any(c in config for c in "$*?[~`")):
+            return None
+        hooks.extend(["--config", config])
     return shlex.join(hooks)
+
+
+# Split flat command lists at unquoted shell operators; leave quoted arguments intact for shlex.
+_SHELL_BOUNDARY = re.compile(
+    r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?<![^\s;&|])\#[^\n]*|&&|\|\||[;\n|]|[<>()&\x60'"]""", re.S
+)
+
+
+def _direct_hook_installs(script):
+    # pipx run uses a cached tool environment. uv run and poetry run can create or sync a project environment.
+    prefixes = (
+        ["pre-commit"],
+        ["python", "-m", "pre_commit"],
+        ["python3", "-m", "pre_commit"],
+        ["pipx", "run", "pre-commit"],
+    )
+    installs = []
+    start = 0
+    for match in _SHELL_BOUNDARY.finditer(script + "\n"):
+        token = match[0]
+        if token.startswith("\\") or (len(token) > 1 and token[0] in "'\""):
+            continue
+        if not token.startswith("#") and token not in ("\n", ";", "&&", "||", "|"):
+            return []
+        try:
+            words = shlex.split(script[start : match.start()].replace("\\\n", ""))
+        except ValueError:
+            return []
+        start = match.end()
+        if not words:
+            continue
+        if (
+            words[0]
+            in {"cd", "pushd", "popd", ".", "source", "export", "if", "case", "for", "while", "until", "{", "function"}
+            or "=" in words[0]
+        ):
+            return []
+        for prefix in prefixes:
+            if words[: len(prefix) + 1] == [*prefix, "run"]:
+                args = words[len(prefix) + 1 :]
+                install = _pre_commit_hooks(args, prefix, literal=True)
+                if install and install not in installs:
+                    installs.append(install)
+                break
+    return installs
 
 
 # A command sequence ends with the offline check. Version-dependent actions build their plan from the ref.
@@ -209,7 +264,7 @@ _CHECKS = {
         dict(extra_args="--all-files"),
         (
             _PIP + "pre-commit",
-            _pre_commit_hooks,
+            lambda inputs: _pre_commit_hooks(shlex.split(inputs["extra_args"])),
             lambda inputs: "pre-commit run --show-diff-on-failure --color=always " + inputs["extra_args"],
         ),
     ),
@@ -654,7 +709,8 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
         run_defaults = defaults if bindings is None else {}
         shell = field(step.get("shell", run_defaults.get("shell", "")))
         try:
-            command = _shell_command(shell, field(step["run"]))
+            script = field(step["run"])
+            command = _shell_command(shell, script)
         except ValueError as exc:
             blockers.append(str(exc))
             return
@@ -662,6 +718,17 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
         directory = field(directory) if directory is not None else None
         if failed:
             spec.update(repro_command=command, repro_env=overrides, repro_working_directory=directory)
+            for install in _direct_hook_installs(script):
+                spec["setup"].append(
+                    dict(
+                        name="Pre-install pre-commit hook environments",
+                        run=install,
+                        working_directory=directory,
+                        env=overrides,
+                        best_effort=True,
+                    )
+                )
+                spec["notes"].append(f"Added best-effort hook preparation: {install}")
         else:
             setup(command, directory)
 

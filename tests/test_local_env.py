@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from noema_ci.adapters import get_adapter
-from noema_ci.diagnosis.dossier import build_dossier
+from noema_ci.diagnosis.dossier import build_dossier, extract_log_errors
 from noema_ci.environment import local_env as local
 from noema_ci.experiment.replay_config import validate_config
 from noema_ci.repair.task_runner import credential_cleaner
@@ -189,6 +189,37 @@ def test_reproduction_matches_dossier_on_both_runs(trial, log, diagnostics, code
         assert ("did not match" if log else "no error signature") in env.record["notes"][-1]
     if status == "not_reproduced":
         assert env.gate(work, base, None)["status"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    "ci,observed,matches",
+    [
+        ("error: unexpected token", "error: unexpected token", True),
+        ("error: unexpected token", "error: missing token", False),
+        ("error: unexpected token", "error: unexpected token\n" + LINT, False),
+        ("error: control line\nerror: unexpected token", "error: unexpected token", False),
+        ("error: unexpected token", "ordinary output", False),
+        ("error: command failed with exit status 1", "error: command failed with exit status 2", False),
+        ("error: process exited with code 1", "error: process exited with code 1", False),
+        ("error:", "error:", False),
+        ("ordinary output", "ordinary output", False),
+    ],
+)
+def test_generic_reproduction_requires_a_matching_diagnostic(trial, ci, observed, matches):
+    env, backend, _, _, _, prepare = trial
+    assert get_adapter("python").extract_errors(ci) == []
+    backend.diagnostics = repeat(observed)
+    prepare(f"##[group]Run check\n##[endgroup]\n{ci}\n##[error]Process completed with exit code 1.")
+    assert [r["signature_matched"] for r in env.record["reproduction"]] == [matches, matches]
+    assert env.record["status"] == ("reproduced" if matches else "not_reproduced")
+
+
+@pytest.mark.parametrize("diagnostic", [LINT, "FAILED test_app.py::test_value - AssertionError: invalid value"])
+def test_shared_extraction_preserves_adapter_evidence(diagnostic):
+    adapter = get_adapter("python")
+    log = "error: generic preamble\n" + diagnostic
+    original = adapter.extract_errors(log)
+    assert original and json.dumps(extract_log_errors(log, adapter)) == json.dumps(original)
 
 
 @pytest.mark.parametrize("install", [0, 1, RuntimeError("setup " + KEY)])

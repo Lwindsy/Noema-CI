@@ -14,7 +14,7 @@ from .dossier_render import DEFAULT_MAX_TOKENS, estimate_tokens, primary_error, 
 from .logclean import clean_log, runner_line
 from .signature import failure_signature
 
-__all__ = ["build_dossier", "render_dossier"]
+__all__ = ["build_dossier", "extract_log_errors", "render_dossier"]
 
 FALLBACK_LINES = 40
 LOG_TAIL_LINES = 20
@@ -171,6 +171,12 @@ def _generic_errors(log):
     return errors
 
 
+def extract_log_errors(clean, adapter):
+    """Extract diagnostics from a cleaned log, falling back only when the adapter has no hits."""
+    errors = adapter.extract_errors(clean) if adapter else []
+    return errors or _generic_errors(clean)
+
+
 @dataclass
 class JobEvidence:
     failing: dict
@@ -200,10 +206,9 @@ def analyze_jobs(task: Task, segments: list[tuple[str | None, str]]):
         clean, counts = redact_text(clean)
         if pem_count:
             counts["pem"] = counts.get("pem", 0) + pem_count
-        errors = adapter.extract_errors(clean) if adapter else []
         yield JobEvidence(
             dict(job=name, step=step, command=command, exit_code=code, located_by=method),
-            errors or _generic_errors(clean),
+            extract_log_errors(clean, adapter),
             "\n".join(clean.split("\n")[-LOG_TAIL_LINES:]),
             env,
             counts,

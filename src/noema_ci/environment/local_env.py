@@ -13,6 +13,7 @@ from time import monotonic, sleep
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from ..diagnosis.dossier import extract_log_errors
 from ..diagnosis.logclean import clean_log
 from ..experiment.baseline_steps import read_baseline_steps
 from ..fileio import artifact_path
@@ -34,6 +35,13 @@ from .worktree_diff import worktree_patch
 WAYBACK = "ghcr.io/waleko/pypi-wayback@sha256:9f8e60cb4dcc03e5e27b37bacc809492e755ad39b95641aa9d90db3127cd36fd"
 NO_DOSSIER_SIGNATURE = "The dossier contains no error signature to compare."
 FILE_COMMANDS = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
+# A generic message made up only of process status, punctuation and normalized values cannot identify the cause.
+_STATUS_ONLY = re.compile(
+    r"(?:(?:the|a|an|process|subprocess|command|step|script|tests?|exited|exit|returned|return|completed|"
+    r"terminated|finished|has|with|non|zero|nonzero|code|status|errors?|fatal|failures?|failed)\b|"
+    r"<(?:N|PATH|NAME|STR|VER|ADDR)>|[\W\d_])*",
+    re.I,
+)
 
 
 def _env_pairs(contents):
@@ -314,8 +322,13 @@ class LocalEnvironment:
         output = self.clean(output)
         observation = dict(exit_code=code, seconds=seconds, output=output[-4000:])
         if signatures is not None:
-            errors = self.adapter.extract_errors(clean_log(output)) if signatures and code is not None else []
-            observation["signature_matched"] = not signatures.isdisjoint(_diagnostic_keys(errors))
+            errors = extract_log_errors(clean_log(output), self.adapter) if signatures and code is not None else []
+            comparable = (
+                e
+                for e in errors
+                if e["tool"] != "generic" or not _STATUS_ONLY.fullmatch(e["signature"].split("::", 2)[2])
+            )
+            observation["signature_matched"] = not signatures.isdisjoint(_diagnostic_keys(comparable))
         return observation
 
     def prompt(self):

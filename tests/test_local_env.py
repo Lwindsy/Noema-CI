@@ -1,4 +1,7 @@
 import json
+import shlex
+import shutil
+import subprocess
 from dataclasses import replace
 from itertools import repeat
 from pathlib import Path
@@ -8,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from noema_ci.adapters import get_adapter
-from noema_ci.diagnosis.dossier import build_dossier
+from noema_ci.diagnosis.dossier import build_dossier, extract_log_errors
 from noema_ci.environment import local_env as local
 from noema_ci.experiment.replay_config import validate_config
 from noema_ci.repair.task_runner import credential_cleaner
@@ -69,6 +72,8 @@ class Backend:
     def run(self, env, cmd, timeout, *, network=False):
         assert self.connected is network
         self.calls.append((cmd, timeout, network))
+        if cmd.startswith("for f in "):
+            return 0, "\0\0"
         if "HTTPConnection" in cmd:
             return 0, ""
         if network:
@@ -148,7 +153,8 @@ def test_prepare_states_and_prompt(trial, status):
         cmd, timeout, connected = backend.calls[0]
         assert "cd -- 'pkg dir'" in cmd and "'CHECK=a b'" in cmd and connected and timeout == 45
         assert len(env.record["reproduction"]) == (0 if status == "setup_failed" else 2)
-        assert all(not online and seconds == 15 for _, seconds, online in backend.calls[1:])
+        assert backend.calls[1][0].startswith("for f in ") and backend.calls[1][1:] == (45, True)
+        assert all(not online and seconds == 15 for _, seconds, online in backend.calls[2:])
 
 
 @pytest.mark.parametrize(
@@ -183,6 +189,37 @@ def test_reproduction_matches_dossier_on_both_runs(trial, log, diagnostics, code
         assert ("did not match" if log else "no error signature") in env.record["notes"][-1]
     if status == "not_reproduced":
         assert env.gate(work, base, None)["status"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    "ci,observed,matches",
+    [
+        ("error: unexpected token", "error: unexpected token", True),
+        ("error: unexpected token", "error: missing token", False),
+        ("error: unexpected token", "error: unexpected token\n" + LINT, False),
+        ("error: control line\nerror: unexpected token", "error: unexpected token", False),
+        ("error: unexpected token", "ordinary output", False),
+        ("error: command failed with exit status 1", "error: command failed with exit status 2", False),
+        ("error: process exited with code 1", "error: process exited with code 1", False),
+        ("error:", "error:", False),
+        ("ordinary output", "ordinary output", False),
+    ],
+)
+def test_generic_reproduction_requires_a_matching_diagnostic(trial, ci, observed, matches):
+    env, backend, _, _, _, prepare = trial
+    assert get_adapter("python").extract_errors(ci) == []
+    backend.diagnostics = repeat(observed)
+    prepare(f"##[group]Run check\n##[endgroup]\n{ci}\n##[error]Process completed with exit code 1.")
+    assert [r["signature_matched"] for r in env.record["reproduction"]] == [matches, matches]
+    assert env.record["status"] == ("reproduced" if matches else "not_reproduced")
+
+
+@pytest.mark.parametrize("diagnostic", [LINT, "FAILED test_app.py::test_value - AssertionError: invalid value"])
+def test_shared_extraction_preserves_adapter_evidence(diagnostic):
+    adapter = get_adapter("python")
+    log = "error: generic preamble\n" + diagnostic
+    original = adapter.extract_errors(log)
+    assert original and json.dumps(extract_log_errors(log, adapter)) == json.dumps(original)
 
 
 @pytest.mark.parametrize("install", [0, 1, RuntimeError("setup " + KEY)])
@@ -483,3 +520,99 @@ def test_optional_hook_setup_records_outcome_then_reproduces_offline(trial, exit
     assert env.record["setup"][-1]["exit_code"] == exit_code
     assert env.record["setup"][-1]["output"] == "hook preparation output"
     assert env.record["status"] == "reproduced" and len(env.record["reproduction"]) == 2
+
+
+@pytest.mark.parametrize("base_path", [None, "/usr/bin"])
+def test_step_files_through_setup_reproduction_and_gate(trial, tmp_path, base_path):
+    env, backend, spec, work, base, prepare = trial
+    shell = shutil.which("sh")
+    if not shell:
+        pytest.skip("A POSIX shell is needed for the shell-backed fake")
+    scratch = tmp_path / "runner-temp"
+    scratch.mkdir()
+
+    def run_shell(cmd, timeout):
+        cmd = cmd.replace("/tmp/noema-", shlex.quote(scratch.as_posix()) + "/noema-")
+        # Run only the synthetic workflow in a child shell, with an isolated runner temp directory.
+        completed = subprocess.run(
+            [shell, "-c", "unset RUNNER_OS GITHUB_ACTIONS NODE_OPTIONS\nexport PATH=/bin:/usr/bin\n" + cmd],
+            cwd=work,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+        )
+        return completed.returncode, completed.stdout.decode()
+
+    def run(container, cmd, timeout, *, network=False):
+        assert network is backend.connected
+        if not cmd.startswith("for f in "):
+            assert all(f"{name}=/tmp/" in cmd for name in files)
+        return run_shell(cmd, timeout)
+
+    backend.run = run
+    files = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
+    fresh = "set -e\n" + "\n".join(f'test -f "${k}" && test ! -s "${k}" || exit 9' for k in files)
+    consume = (
+        fresh
+        + """
+test ! -e "$PREVIOUS_FILE"
+test "$MULTI" = 'first
+
+last=$HOME'
+test -z "${RUNNER_OS+x}${GITHUB_ACTIONS+x}${NODE_OPTIONS+x}"
+test "$GITHUB_PATH" != 'blocked'
+"""
+    )
+    setup = (
+        fresh
+        + """
+printf '%s\\n' "PREVIOUS_FILE=$GITHUB_ENV" 'VALUE=from-file' 'MULTI<<END' 'first' '' 'last=$HOME' 'END' \\
+    'GITHUB_PATH=blocked' 'GITHUB_ACTIONS=yes' 'RUNNER_OS=other' 'NODE_OPTIONS=forbidden' >> "$GITHUB_ENV"
+printf '%s\\n' /first '/space dir' /first >> "$GITHUB_PATH"
+for f in "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" "$GITHUB_STATE"; do echo arbitrary >> "$f"; done
+"""
+    )
+    if base_path:
+        setup += f'echo PATH={base_path} >> "$GITHUB_ENV"\n'
+    base_path = base_path or "/bin:/usr/bin"
+    spec["env"] = {"VALUE": "from-job"}
+    spec["setup"] = [
+        dict(name="optional", run=setup + "exit 7", env={}, working_directory=None, best_effort=True),
+        dict(
+            name="next",
+            run=consume + 'test "$VALUE:$PATH" = "from-step:/first:/space dir:/bin"\necho /last >> "$GITHUB_PATH"',
+            env={"VALUE": "from-step", "PATH": "/bin"},
+            working_directory=None,
+        ),
+    ]
+    offline = consume + f'test "$PATH" = {shlex.quote("/last:/first:/space dir:" + base_path)}\n'
+    spec["repro_env"] = {"VALUE": "from-repro"}
+    spec["repro_command"] = (
+        offline + f'test "$VALUE" = from-repro\ntest "$(cat app.py)" = fixed || {{ echo "{LINT}"; exit 1; }}'
+    )
+    prepare()
+    assert [s["exit_code"] for s in env.record["setup"]] == [7, 0], env.record
+    assert env.record["status"] == "reproduced", env.record
+    (work / "app.py").write_text("fixed")
+    env.adapter.run_tests.return_value = offline + 'test "$VALUE" = from-file'
+    verdict = env.gate(work, base, None)
+    assert verdict["status"] == "pass" and verdict["test_results"]["passed"], verdict
+    for exit_code in (0, 23):
+        script = f"false\nprintf 'stdout\\n'\nprintf 'stderr\\n' >&2\nexit {exit_code}"
+        original = run_shell(script, 15)
+        assert original == (exit_code, "stdout\nstderr\n")
+        assert run(env.env, env.command(script, errexit=False), 15) == original
+    notes = " ".join(env.record["notes"])
+    assert "MULTI" in notes and "GITHUB_PATH entries: 2" in notes and "from-file" not in notes
+
+
+@pytest.mark.parametrize("content", ["malformed", "=hidden", "X<<", "X<<END\nsecret"])
+def test_invalid_environment_file_fails_setup(trial, content):
+    env, backend, _, _, _, prepare = trial
+    backend.run = Mock(side_effect=[(0, "setup output"), (0, "EARLY=hidden\n" + content + "\0/bin\0")])
+    prepare()
+    (step,) = env.record["setup"]
+    assert env.record["status"] == "setup_failed" and step["exit_code"] == 1
+    assert "GITHUB_ENV" in step["output"] and content not in step["output"]
+    assert env.exports == {"EARLY": "hidden"} and env.prepend_path == ["/bin"]
+    assert "hidden" not in json.dumps(env.record)

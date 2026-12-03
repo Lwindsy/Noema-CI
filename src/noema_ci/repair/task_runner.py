@@ -277,6 +277,7 @@ def _repair_task(task, config, out_dir, workspace_root, import_dir, url, read_te
                 local.backend,
                 local.env,
                 test_runner=local.tests if local.env else None,
+                command_wrapper=partial(local.command, errexit=False),
                 clean_output=clean,
                 skill_lookup=found.skill_lookup if found else None,
                 skills_injected=found.skills_injected if found else (),

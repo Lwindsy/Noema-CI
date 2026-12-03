@@ -16,7 +16,8 @@ from uuid import uuid4
 from ..bench.task import Task
 from .base import Env, ReproBackend
 
-DEFAULT_IMAGE = "python:3.12-slim"
+# Ubuntu 24.04 hosted runners use Python 3.12; the full image also provides git and build tools.
+DEFAULT_IMAGE = "python:3.12"
 CONTAINER_LABEL = "noema-ci=1"
 WORKDIR = "/workspace"
 CACHE_DIR = "/noema-pip-cache"

@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import subprocess
 import time
 import zipfile
@@ -153,6 +154,7 @@ def test_posix_cache_initialization(task, tmp_path, control, monkeypatch):
     monkeypatch.setattr(docker, "_host_user", lambda: "1234:4321")
     DockerBackend(tmp_path).prepare(task)
     cmds = [c.args[0] for c in control.call_args_list]
+    assert sum(cmd[1] == "exec" for cmd in cmds) == 1
     assert options(next(c for c in cmds if c[1] == "create"), "--user") == ["1234:4321"]
     assert [
         "docker",
@@ -174,6 +176,41 @@ def test_repository_dotfiles_do_not_prevent_mount(task, tmp_path, control):
     (tmp_path / "docker.sock").touch()
     env = DockerBackend(tmp_path).prepare(task)
     assert env.checkout == tmp_path.resolve()
+
+
+def test_root_user_skips_python_prefix(tmp_path, control, monkeypatch):
+    monkeypatch.setattr(docker, "_host_user", lambda: "0:4321")
+    assert "container user is root" in DockerBackend(tmp_path).prepare_python_prefix(None)
+    control.assert_not_called()
+
+
+def test_python_prefix_walk_selects_only_directories(task, tmp_path, monkeypatch):
+    shell = shutil.which("sh")
+    if not shell:
+        pytest.skip("A POSIX shell is needed for the fake directory walk")
+    backend = DockerBackend(tmp_path)
+    env = docker.Env(task.id, CID, tmp_path, docker.DEFAULT_IMAGE)
+    prefix = tmp_path / "synthetic prefix"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "bin" / "existing").touch()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (prefix / "link").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pass
+    run = Mock(side_effect=['"/opt/fake"', ""])
+    monkeypatch.setattr(docker, "_host_user", lambda: "999999:1000")
+    monkeypatch.setattr(docker, "docker_control", run)
+    backend.prepare_python_prefix(env)
+    emit = r"""/usr/bin/printf '%s\n' """
+    script = run.call_args.args[-4].replace('/bin/chown -h "$2"', emit).replace("/bin/chmod u+rwx", emit)
+    result = subprocess.run(
+        [shell, "-ec", script, "prefix", prefix.as_posix(), "999999"], capture_output=True, check=True
+    )
+    assert set(result.stdout.decode().splitlines()) == {prefix.as_posix(), (prefix / "bin").as_posix()}
+    failed = script.replace(emit, "/bin/false ")
+    assert subprocess.run([shell, "-ec", failed, "prefix", prefix.as_posix(), "999999"]).returncode != 0
 
 
 def test_host_sensitive_locations_still_refused(task, tmp_path, control, monkeypatch):

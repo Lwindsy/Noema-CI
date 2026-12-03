@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
 from uuid import uuid4
 
@@ -153,8 +153,8 @@ class DockerBackend(ReproBackend):
     Image priority is constructor override, task.env.image, then DEFAULT_IMAGE. Network
     defaults to Docker's bridge. Setup mode can detach and reattach that network.
     Commands on one Env run sequentially. A timeout restarts the container, killing all its processes.
-    POSIX commands use the host UID:GID. HOME=/tmp allows user installs; only the
-    repository-specific pip cache mount needs a one-time ownership adjustment.
+    POSIX commands use the host UID:GID. HOME=/tmp allows user installs.
+    The repository-specific pip cache mount receives a one-time ownership adjustment.
     Missing images are pulled separately with a configurable 900-second default timeout.
     The output limit counts raw payload bytes, excluding the truncation marker.
     """
@@ -280,6 +280,35 @@ class DockerBackend(ReproBackend):
             with self._lock:
                 self._connected[container_id] = True
         return env
+
+    def prepare_python_prefix(self, env):
+        uid = _host_user().split(":")[0]
+        if uid == "0":
+            return "Skipped Python prefix permissions: container user is root."
+        try:
+            # Query as the container user so site initialization sees the active venv, including on Python < 3.14.
+            probe = """py=$(command -v python || command -v python3) || exit 0
+exec "$py" -IB -c 'import json, os, sys; print(json.dumps(os.path.realpath(sys.prefix)))'"""
+            raw = docker_control("exec", "--workdir", "/", env.container_id, "/bin/sh", "-ec", probe)
+            if not raw:
+                return "Skipped Python prefix permissions: interpreter unavailable."
+            prefix = PurePosixPath(json.loads(raw))
+        except (DockerError, ValueError, TypeError):
+            return "Skipped Python prefix permissions: prefix lookup failed."
+        if prefix.root != "/" or ".." in prefix.parts or not str(prefix).isprintable():
+            return "Skipped Python prefix permissions: invalid interpreter prefix."
+        protected = "/bin /boot /dev /etc /lib /lib32 /lib64 /libx32 /proc /root /run /sbin /sys /usr /var".split()
+        if str(prefix) in ("/", "/opt", "/home", "/tmp", "/mnt", "/media", "/srv") or (
+            not prefix.is_relative_to("/usr/local")
+            and any(prefix.is_relative_to(root) for root in (*protected, WORKDIR, CACHE_DIR))
+        ):
+            return f"Skipped Python prefix permissions: protected directory {prefix}."
+        # Never follow links or change regular files; file metadata changes can copy their contents into OverlayFS.
+        adjust = r"""exec /usr/bin/find -P "$1" -xdev -type d \( -uid "$2" -o -exec /bin/chown -h "$2" {} + \) \
+            ! -perm -0700 -exec /bin/chmod u+rwx {} +"""
+        root = ("exec", "--user", "0:0", "--workdir", "/", env.container_id)
+        docker_control(*root, "/bin/sh", "-ec", adjust, "prefix", str(prefix), uid)
+        return f"Prepared Python prefix directories: {prefix}."
 
     def _network_state(self, env):
         if self.network != "setup":

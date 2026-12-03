@@ -217,13 +217,23 @@ class LocalEnvironment:
             notes=[self.clean(s)[:4000] for s in self.spec.get("notes", [])],
         )
         self.backend = DockerBackend(work, **options)
-        self.env = self.backend.prepare(replace(task, id=container_tag or task.id))
+        container_task = replace(task, id=container_tag or task.id)
+        self.env = self.backend.prepare(container_task)
         try:
             if not local or self.record["blockers"]:
                 self.record["status"] = "blocked" if local else "skipped"
                 if not local:
                     self.record["reason"] = self.clean(self.inner["reason"])[:4000]
                 return
+            try:
+                note = self.backend.prepare_python_prefix(self.env)
+            except DockerError:
+                # Discard partial directory changes and any exec still running after a client timeout.
+                self.backend.cleanup(self.env)
+                self.env = None
+                self.env = self.backend.prepare(container_task)
+                note = "Skipped Python prefix permissions: restored a fresh container after initialization failed."
+            self.record["notes"].append(self.clean(note))
             proxy = self.spec["pypi_wayback"]
             self.record["status"] = "setup_failed"
             try:
@@ -255,7 +265,8 @@ class LocalEnvironment:
                 self.record["notes"].append(self.clean(str(exc))[:4000])
                 return
         finally:
-            self.backend.offline(self.env)
+            if self.env is not None:
+                self.backend.offline(self.env)
         self.snapshot = TemporaryDirectory(dir=work.parent)
         self.base_view = Path(self.snapshot.name) / "base"
         shutil.copytree(work, self.base_view, symlinks=True)

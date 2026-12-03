@@ -15,7 +15,7 @@ from noema_ci.diagnosis.dossier import build_dossier, extract_log_errors
 from noema_ci.environment import local_env as local
 from noema_ci.experiment.replay_config import validate_config
 from noema_ci.repair.task_runner import credential_cleaner
-from noema_ci.repro import Env
+from noema_ci.repro import Env, docker
 from noema_ci.repro.docker import DEFAULT_IMAGE, cache_volume
 from tests.test_repro_docker import docker_cli, make_probe_wheel, real_docker
 from tests.test_task_runner import configuration
@@ -62,6 +62,10 @@ class Backend:
 
     def prepare(self, task):
         return Env(task.id, "fixture-container", self.work, self.options["image"])
+
+    def prepare_python_prefix(self, env):
+        assert self.connected and not self.calls
+        return "Prepared Python prefix directories: /usr/local."
 
     def offline(self, env):
         self.connected = False
@@ -148,13 +152,66 @@ def test_prepare_states_and_prompt(trial, status):
     if status != "reproduced":
         assert env.gate(work, base, None)["status"] == "skipped"
     if status == "blocked":
-        assert not backend.calls
+        assert not backend.calls and not env.record["notes"]
     else:
+        assert "Prepared Python prefix directories: /usr/local." in env.record["notes"]
         cmd, timeout, connected = backend.calls[0]
         assert "cd -- 'pkg dir'" in cmd and "'CHECK=a b'" in cmd and connected and timeout == 45
         assert len(env.record["reproduction"]) == (0 if status == "setup_failed" else 2)
         assert backend.calls[1][0].startswith("for f in ") and backend.calls[1][1:] == (45, True)
         assert all(not online and seconds == 15 for _, seconds, online in backend.calls[2:])
+
+
+@pytest.mark.parametrize(
+    "prefix,failure,expected",
+    [
+        ("/usr/local", None, "Prepared"),
+        ("/opt/python with spaces", None, "Prepared"),
+        ("/usr", None, "protected directory"),
+        ("/", None, "protected directory"),
+        ("", None, "interpreter unavailable"),
+        ("/workspace/package", None, "protected directory"),
+        ("/usr/lib", None, "protected directory"),
+        ("/usr/local", docker.DockerError, "fresh container"),
+        ("/usr/local", docker._ControlTimeout, "fresh container"),
+    ],
+)
+def test_python_prefix_before_setup(trial, monkeypatch, prefix, failure, expected):
+    env, backend, _, _, _, prepare = trial
+    backend.prepare = Mock(side_effect=lambda task: Env(task.id, uuid4().hex, backend.work, DEFAULT_IMAGE))
+    backend.cleanup, backend.run = Mock(), Mock(wraps=backend.run)
+    backend.prepare_python_prefix = docker.DockerBackend.prepare_python_prefix.__get__(backend)
+    monkeypatch.setattr(docker, "_host_user", lambda: "1234:4321")
+
+    def control(*args):
+        assert not backend.calls
+        if "--user" not in args:
+            assert args[1:3] == ("--workdir", "/") and "sys.prefix" in args[-1]
+            return json.dumps(prefix) if prefix else ""
+        if failure:
+            raise failure("fixture diagnostic")
+        return ""
+
+    calls = Mock(side_effect=control)
+    monkeypatch.setattr(docker, "docker_control", calls)
+    prepare()
+    assert env.record["status"] == "reproduced" and len(env.record["setup"]) == 1
+    assert any(expected in note for note in env.record["notes"])
+    assert backend.prepare.call_count == (2 if failure else 1)
+    assert all(call.args[0] == env.env for call in backend.run.call_args_list)
+    if failure:
+        backend.cleanup.assert_called_once()
+        assert backend.cleanup.call_args.args[0] != env.env
+        assert backend.prepare.call_args_list[0] == backend.prepare.call_args_list[1]
+    else:
+        backend.cleanup.assert_not_called()
+    if expected in ("Prepared", "fresh container"):
+        assert calls.call_count == 2
+        args = calls.call_args.args
+        assert args[1:5] == ("--user", "0:0", "--workdir", "/") and args[-3:] == ("prefix", prefix, "1234")
+        assert "-P " in args[-4] and "-xdev -type d" in args[-4] and "fixture" not in " ".join(args)
+    else:
+        calls.assert_called_once()
 
 
 @pytest.mark.parametrize(

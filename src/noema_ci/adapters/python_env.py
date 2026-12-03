@@ -6,7 +6,17 @@ from pathlib import Path
 
 from ..repro.docker import DEFAULT_IMAGE, WORKDIR
 from ..workflow.actions_expression import EXPRESSION_TOKEN, Partial
-from ..workflow.job_identity import EXPRESSION_PATTERN, REPLAY_EVENT, evaluate_condition, parse_workflow, render_value
+from ..workflow.job_identity import (
+    DEFAULT_RUNNER_MAP,
+    EXPRESSION_PATTERN,
+    REPLAY_EVENT,
+    _step_index,
+    evaluate_condition,
+    mapped_job_name,
+    normalize_job_name,
+    parse_workflow,
+    render_value,
+)
 from .python_policy import tomllib
 
 _SKIP = {
@@ -149,10 +159,19 @@ def _codespell(inputs, ref, repo):
 
 
 def _typos(inputs, ref, repo):
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", ref):
-        raise ValueError("typos release tag required")
+    prefix = ""
+    if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
+        source = f"https://raw.githubusercontent.com/crate-ci/typos/{ref}/action/entrypoint.sh"
+        # Read the release number as data. A changed entrypoint without one literal version fails setup.
+        extract = r"import re,sys; v, = re.findall(r'^[ \t]*VERSION=(\d+\.\d+\.\d+)[ \t]*$', sys.stdin.read(), re.M); print(v)"
+        prefix = (
+            f'entry=$(curl -fsSL "{source}") && version=$(printf "%s" "$entry" | python -c {shlex.quote(extract)}) && '
+        )
+        ref = "v${version}"
+    elif not re.fullmatch(r"v\d+\.\d+\.\d+", ref):
+        raise ValueError("typos release tag or action pin required")
     url = f"https://github.com/crate-ci/typos/releases/download/{ref}/typos-{ref}-$(uname -m)-unknown-linux-musl.tar.gz"
-    install = (
+    install = prefix + (
         f'archive=$(mktemp) && curl -fsSL "{url}" -o "$archive" && mkdir -p "$HOME/.local/bin"'
         ' && tar -xzf "$archive" -C "$HOME/.local/bin" ./typos && rm "$archive"'
     )
@@ -254,7 +273,37 @@ def _wayback_url(service):
     return None
 
 
-def env_spec(workflow, repo):
+def _aligned_steps(baseline, job_name, steps, end, matrix, env):
+    if not baseline or not job_name:
+        return None
+
+    def mapped(name):
+        return mapped_job_name(normalize_job_name(name), DEFAULT_RUNNER_MAP)
+
+    jobs = [job for job in baseline["jobs"] if mapped(job["name"]) == mapped(job_name)]
+    if len(jobs) != 1 or jobs[0]["conclusion"] != "failure":
+        return None
+    rows = [
+        r
+        for r in jobs[0]["steps"]
+        if r["name"] not in {"Set up job", "Initialize containers", "Stop containers", "Complete job"}
+        and not r["name"].startswith(("Pre ", "Post "))
+    ]
+    if len(rows) != len(steps) or rows[end]["conclusion"] != "failure":
+        return None
+    previous = 0
+    for step, row in zip(steps, rows):
+        if (
+            row["status"] != "completed"
+            or row["number"] <= previous
+            or _step_index([step], [row["name"]], matrix, env) != 0
+        ):
+            return None
+        previous = row["number"]
+    return [row["conclusion"] for row in rows]
+
+
+def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=None):
     """Describe the archived steps through the failure without executing them."""
     blockers = list(workflow["blockers"])
     spec = dict(
@@ -335,17 +384,33 @@ def env_spec(workflow, repo):
     versions = set()
     defaults = {**root.get("defaults", {}).get("run", {}), **job.get("defaults", {}).get("run", {})}
     exports = {}
+    observed = _aligned_steps(baseline_steps, job_name, job["steps"], end, matrix, env)
+    contradiction = None
 
-    def expand(step, observed_failure, inherited, bindings, depth):
+    def expand(step, observed_failure, inherited, bindings, depth, step_index=None):
         scope = env | exports | inherited
-        if "if" in step and not observed_failure:
-            expr = step["if"]
-            active = evaluate_condition(expr, matrix=matrix, env=scope, **step_context(bindings))
-            if active is not True:
-                if active is not False:
-                    blockers.append("conditional step")
-                    blockers.extend(f"secret: {s}" for s in private_secrets(str(expr)))
-                return
+        nonlocal contradiction
+        active = True
+        outcome = observed[step_index] if observed is not None and step_index is not None else None
+        if "if" in step and (not observed_failure or outcome is not None):
+            active = evaluate_condition(step["if"], matrix=matrix, env=scope, **step_context(bindings))
+        if outcome is not None and active is not None and active != (outcome != "skipped"):
+            contradiction = step_index
+        if active is None and outcome is not None and not observed_failure:
+            if outcome in ("success", "skipped") or (
+                outcome == "failure"
+                and evaluate_condition(
+                    step.get("continue-on-error", False), matrix=matrix, env=scope, **step_context(bindings)
+                )
+                is True
+            ):
+                active = outcome != "skipped"
+                spec["notes"].append(f"Used baseline observation for step {step_index + 1}: {outcome}.")
+        if not observed_failure and active is not True:
+            if active is None:
+                blockers.append("conditional step")
+                blockers.extend(f"secret: {s}" for s in private_secrets(str(step["if"])))
+            return
         uses = step.get("uses", "")
         action = uses.partition("@")[0].lower()
         step_env = step.get("env", {})
@@ -420,9 +485,17 @@ def env_spec(workflow, repo):
                     unknown = inputs.keys() - supported.keys()
                     if unknown:
                         raise ValueError("unsupported input: " + ", ".join(sorted(unknown)))
+                    values = supported | field(inputs)
+                    for key, sha in (action_pins or {}).items():
+                        owner_action, _, pinned_ref = key.partition("@")
+                        if owner_action.lower() == action and pinned_ref == ref:
+                            if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+                                raise ValueError("invalid action pin")
+                            ref = sha.lower()
+                            spec["notes"].append(f"Using action pin {uses} at {ref}.")
+                            break
                     if not re.fullmatch(r"[\w./-]+", ref):
                         raise ValueError("unsupported action ref")
-                    values = supported | field(inputs)
                     if callable(translate):
                         installs, command = translate(values, ref, repo)
                     else:
@@ -454,7 +527,7 @@ def env_spec(workflow, repo):
 
     for i, step in enumerate(job["steps"][: end + 1]):
         failed = i == end
-        leaves = list(expand(step, failed, {}, None, 0))
+        leaves = list(expand(step, failed, {}, None, 0, i))
         if failed and step.get("uses", "").startswith("./"):
             if leaves:
                 spec["notes"].append(f"Inferred reproduction from the last executable step of {step['uses']}.")
@@ -462,6 +535,36 @@ def env_spec(workflow, repo):
                 blockers.append(f"failed action: {step['uses']} (no executable composite step)")
         for index, leaf in enumerate(leaves):
             process(leaf, failed and index == len(leaves) - 1)
+    if observed is not None:
+        # Without a status function GitHub also requires success() after a failed step.
+        context = dict(matrix=matrix, env=env | exports, **step_context(None))
+        continued = evaluate_condition(job["steps"][end].get("continue-on-error", False), **context)
+        for i in range(end + 1, len(observed)):
+            expr = job["steps"][i].get("if", True)
+            active = evaluate_condition(expr, before_failure=False, **context)
+            tokens = EXPRESSION_TOKEN.findall(str(expr).lower())
+            status_test = any(
+                t in {"success", "failure", "always", "cancelled"} and nxt == "(" for t, nxt in zip(tokens, tokens[1:])
+            )
+            if not status_test:
+                if continued is False:
+                    active = False
+                elif active is True and continued is None:
+                    active = None
+            if active is not None and active != (observed[i] != "skipped"):
+                contradiction = i
+            if observed[i] == "failure" and continued is not False:
+                ignored = evaluate_condition(
+                    job["steps"][i].get("continue-on-error", False), before_failure=False, **context
+                )
+                if ignored is not True:
+                    continued = ignored
+        if contradiction is not None:
+            fallback = env_spec(workflow, repo, action_pins=action_pins)
+            fallback["notes"].append(
+                f"Discarded baseline observations: condition contradicts step {contradiction + 1}."
+            )
+            return fallback
     if len(versions) == 1 and re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version := versions.pop()):
         spec["image"] = f"python:{version}"
     else:

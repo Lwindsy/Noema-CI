@@ -1,4 +1,7 @@
 import json
+import shlex
+import subprocess
+import sys
 from textwrap import indent
 from types import SimpleNamespace
 
@@ -670,3 +673,132 @@ def test_archived_job_names_do_not_assume_replay_event():
     workflow = "jobs: {build: {name: 'Build ${{ github.event_name }}'}}"
     names = ["Build pull_request", "Build push"]
     assert job_name_candidates(names, workflow) == {name: [("build", "possible")] for name in names}
+
+
+def test_branch_check_action_uses_only_the_pinned_entrypoint():
+    located = locate("jobs: {build: {runs-on: ubuntu-latest, steps: [{name: Test, uses: 'Crate-CI/Typos@Master'}]}}")
+    original = adapter.env_spec(located, None)
+    assert "pin required" in original["blockers"][0]
+    sha = "bc" * 20
+    assert adapter.env_spec(located, None, action_pins={"crate-ci/typos@master": sha}) == original
+    pinned = adapter.env_spec(located, None, action_pins={"crate-ci/typos@Master": sha})
+    assert not pinned["blockers"] and any(sha in note for note in pinned["notes"])
+    (install,) = pinned["setup"]
+    assert sha + "/action/entrypoint.sh" in install["run"] and "Master" not in install["run"]
+    assert pinned["repro_command"] == "targets=.; typos $targets"
+
+    # Exercise the generated parser with synthetic entrypoints; no download or shell is needed.
+    extract = shlex.split(install["run"].split(" | python -c ", 1)[1].split(") && archive=", 1)[0])[0]
+    for script, expected in (
+        ("  VERSION=9.8.7", "9.8.7"),
+        ("VERSION=latest", None),
+        ("VERSION=1.2.3\\nVERSION=2.3.4", None),
+    ):
+        parsed = subprocess.run([sys.executable, "-c", extract], input=script, text=True, capture_output=True)
+        assert (parsed.stdout.strip() if parsed.returncode == 0 else None) == expected
+
+
+def observed_fixture(outcome="success", ignore=False):
+    steps = [
+        {"name": "Prepare", "if": "needs.plan.outputs.install", "continue-on-error": ignore, "run": "install"},
+        {"if": "matrix.os == 'ubuntu-latest'", "run": "check"},
+        {"name": "Test", "run": "pytest"},
+        {"name": "Later", "run": "cleanup"},
+    ]
+    workflow = {
+        "jobs": {
+            "build": {"strategy": {"matrix": {"os": ["ubuntu-latest"]}}, "runs-on": "ubuntu-latest", "steps": steps}
+        }
+    }
+    name = "build (ubuntu-latest)"
+    located = locate(json.dumps(workflow), name)
+    rows = [
+        ("Set up job", "success"),
+        ("Initialize containers", "success"),
+        ("Pre helpers", "success"),
+        ("Prepare", outcome),
+        ("Run check", "success"),
+        ("Test", "failure"),
+        ("Later", "skipped"),
+        ("Post helpers", "success"),
+        ("Complete job", "success"),
+    ]
+    job = dict(
+        id=1,
+        name="build (ubuntu-24.04)",
+        conclusion="failure",
+        steps=[
+            dict(number=n, name=label, status="completed", conclusion=result)
+            for n, (label, result) in enumerate(rows, 1)
+        ],
+    )
+    return located, name, dict(task_id="fixture", run_id=123, repository="example/fixture", jobs=[job])
+
+
+@pytest.mark.parametrize(
+    ("outcome", "ignore", "expected"),
+    [
+        ("skipped", False, False),
+        ("success", False, True),
+        ("failure", True, True),
+        ("failure", False, None),
+        ("cancelled", False, None),
+        ("failure", "needs.ignore", None),
+    ],
+)
+def test_baseline_supplies_only_observed_top_level_execution(outcome, ignore, expected):
+    located, name, data = observed_fixture(outcome, ignore)
+    spec = adapter.env_spec(located, None, baseline_steps=data, job_name=name)
+    assert spec["blockers"] == (["conditional step"] if expected is None else [])
+    assert [s["run"] for s in spec["setup"]] == (["install", "check"] if expected else ["check"])
+    notes = [n for n in spec["notes"] if "Used baseline" in n]
+    assert notes == ([] if expected is None else [f"Used baseline observation for step 1: {outcome}."])
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    ["missing", "no job", "duplicate job", "job conclusion", "count", "name", "order", "failure", "incomplete"],
+)
+def test_misaligned_baseline_retains_original_plan(mismatch):
+    located, name, data = observed_fixture()
+    job = data["jobs"][0]
+    rows = job["steps"]
+    if mismatch == "missing":
+        data = None
+    elif mismatch == "no job":
+        job["name"] = "other"
+    elif mismatch == "duplicate job":
+        data["jobs"].append(dict(job))
+    elif mismatch == "job conclusion":
+        job["conclusion"] = "cancelled"
+    elif mismatch == "count":
+        rows.pop(4)
+    elif mismatch == "name":
+        rows[3]["name"] = "Different step"
+    elif mismatch == "order":
+        rows[4]["number"] = rows[3]["number"]
+    elif mismatch == "incomplete":
+        rows[3]["status"] = "in_progress"
+    else:
+        rows[5]["conclusion"] = "success"
+    assert adapter.env_spec(located, None, baseline_steps=data, job_name=name) == adapter.env_spec(located, None)
+
+
+@pytest.mark.parametrize(("index", "outcome"), [(4, "skipped"), (6, "success")])
+def test_contradiction_discards_every_observation(index, outcome):
+    located, name, data = observed_fixture()
+    data["jobs"][0]["steps"][index]["conclusion"] = outcome
+    original = adapter.env_spec(located, None)
+    checked = adapter.env_spec(located, None, baseline_steps=data, job_name=name)
+    note = checked["notes"].pop()
+    assert "condition contradicts step" in note and checked == original
+
+
+def test_observed_run_does_not_invent_step_outputs_or_composite_conditions(tmp_path):
+    located, name, data = observed_fixture()
+    located["job"]["steps"][0].update(id="prep", uses="./prepare")
+    del located["job"]["steps"][0]["run"]
+    composite(tmp_path, "prepare", [{"if": "needs.inner", "run": "nested"}])
+    located["job"]["steps"][2]["run"] = "echo ${{ steps.prep.outputs.result }}"
+    spec = adapter.env_spec(located, tmp_path, baseline_steps=data, job_name=name)
+    assert spec["blockers"] == ["conditional step", "unresolved expression: ${{ steps.prep.outputs.result }}"]

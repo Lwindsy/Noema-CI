@@ -385,3 +385,65 @@ def test_live_local_setup_reproduction_and_gate(tmp_path):
         env.close()
         if docker_cli("volume", "inspect", volume).returncode == 0:
             docker_cli("volume", "rm", volume).check_returncode()
+
+
+@pytest.mark.parametrize(
+    "pins",
+    [
+        [],
+        {"owner/repo": "a" * 40},
+        {"owner/repo@": "a" * 40},
+        {"owner/repo@a": "x" * 40},
+        {"owner/repo@main": "f" * 39},
+        {"owner/repo@v1": None},
+        {"a/b@x": "a" * 40, "A/B@x": "b" * 40},
+    ],
+)
+def test_invalid_action_pins(pins):
+    with pytest.raises(ValueError, match="action_pins"):
+        validate_config(configuration() | dict(action_pins=pins))
+
+
+def test_configured_action_pins_reach_adapter(trial):
+    env, _, _, _, _, prepare = trial
+    pins = {"a/b@release/v1": "A" * 40, "A/B@Release/v1": "b" * 40}
+    cfg = validate_config(local_config() | dict(action_pins=pins))
+    env.action_pins = local.LocalEnvironment(cfg, str).action_pins
+    prepare()
+    assert env.adapter.env_spec.call_args.kwargs["action_pins"] == pins
+
+
+def test_observation_follows_the_first_located_failure():
+    workflow = """jobs:
+  earlier: {runs-on: windows-latest, steps: [{name: Test, run: pytest}]}
+  build:
+    runs-on: ubuntu-latest
+    steps: [{name: Install, if: needs.flag, run: install}, {name: Test, run: pytest}]
+"""
+    record = replace(
+        task("a" * 40, "b" * 40),
+        job_name="earlier",
+        step_name="Test",
+        failed_jobs=[dict(job_name=n, steps=["Test"]) for n in ("earlier", "build")],
+    )
+    data = dict(
+        task_id=record.id,
+        run_id=123,
+        repository="example/fixture",
+        jobs=[
+            dict(
+                id=1,
+                name="build",
+                conclusion="failure",
+                steps=[
+                    dict(name=n, status="completed", conclusion=c, number=i)
+                    for i, (n, c) in enumerate([("Install", "success"), ("Test", "failure")], 1)
+                ],
+            )
+        ],
+    )
+    adapter = get_adapter("python")
+    assert not local.plan_environment(record, workflow, adapter, None, baseline_steps=data)["blockers"]
+    assert local.plan_environment(
+        record, workflow, adapter, None, baseline_steps=dict(data, task_id="other")
+    ) == local.plan_environment(record, workflow, adapter, None)

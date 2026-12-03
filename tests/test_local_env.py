@@ -447,3 +447,18 @@ def test_observation_follows_the_first_located_failure():
     assert local.plan_environment(
         record, workflow, adapter, None, baseline_steps=dict(data, task_id="other")
     ) == local.plan_environment(record, workflow, adapter, None)
+
+
+def test_prepare_reads_the_matching_baseline_steps_file(trial, tmp_path):
+    env, _, _, _, _, prepare = trial
+    directory = tmp_path / "baseline_steps"
+    directory.mkdir()
+    data = dict(
+        task_id="fixture",
+        run_id=19,
+        repository="noema-ci-eval/fixture",
+        jobs=[dict(id=42, name="build", conclusion="failure", steps=[])],
+    )
+    (directory / "fixture.json").write_text(json.dumps(data), encoding="utf-8")
+    prepare()
+    assert env.adapter.env_spec.call_args.kwargs["baseline_steps"] == data

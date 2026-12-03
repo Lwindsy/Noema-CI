@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from ..diagnosis.logclean import clean_log
+from ..experiment.baseline_steps import read_baseline_steps
 from ..fileio import artifact_path
 from ..redact import clean_fields
 from ..repair.repair_tools import ToolLimits
@@ -169,7 +170,14 @@ class LocalEnvironment:
         local = self.inner["kind"] == "local"
         if local:
             text = artifact_path(root, "workflows", task.id, ".yml").read_text(encoding="utf-8")
-            self.spec = plan_environment(task, text, adapter, work, action_pins=self.action_pins)
+            self.spec = plan_environment(
+                task,
+                text,
+                adapter,
+                work,
+                action_pins=self.action_pins,
+                baseline_steps=read_baseline_steps(root, task.id),
+            )
         options = {k: v for k, v in self.options.items() if k != "kind"}
         if local:
             options["image"] = self.spec["image"]

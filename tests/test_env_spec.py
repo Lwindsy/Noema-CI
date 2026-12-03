@@ -888,3 +888,106 @@ def test_only_supplied_step_facts_are_known():
         template = "${{ " + expr + " }}"
         assert evaluate_condition(expr, **args) is None and render_value(template, **args) == template
     assert evaluate_condition("steps.cache.outputs.hit", matrix={}, env={}) is None
+
+
+@pytest.mark.parametrize(
+    "uses,options",
+    [
+        ("actions/cache@v4", {}),
+        ("actions/cache/restore@v4", {}),
+        ("actions/setup-python@v5", {"cache": "pip", "python-version": "3.12"}),
+        ("astral-sh/setup-uv@v6", {"enable-cache": True}),
+    ],
+)
+def test_local_cold_cache_precedes_warm_baseline(uses, options):
+    steps = [
+        {"id": "cache", "name": "Cache", "uses": uses, "with": options},
+        {"if": "steps['CACHE'].outputs['cache-hit'] != 'true'", "name": "Install", "run": "install"},
+        {"if": "needs.build", "name": "Prepare", "run": "prepare"},
+        {"name": "Test", "run": "check"},
+    ]
+    located = locate(json.dumps({"jobs": {"build": {"runs-on": "ubuntu-latest", "steps": steps}}}))
+    data = dict(
+        jobs=[
+            dict(
+                name="build",
+                conclusion="failure",
+                steps=[
+                    dict(name=s["name"], number=i, status="completed", conclusion=c)
+                    for i, (s, c) in enumerate(zip(steps, ["success", "skipped", "success", "failure"]), 1)
+                ],
+            )
+        ]
+    )
+    spec = adapter.env_spec(located, None, job_name="build", baseline_steps=data)
+    assert not spec["blockers"] and [s["run"] for s in spec["setup"]][-2:] == ["install", "prepare"]
+    assert [n for n in spec["notes"] if "baseline" in n] == ["Used baseline observation for step 3: success."]
+
+    if uses.startswith("actions/cache"):
+        located["job"]["steps"][1]["if"] = "steps.cache.outputs.cache-hit == 'false'"
+        ambiguous = adapter.env_spec(located, None, job_name="build", baseline_steps=data)
+        assert ambiguous["blockers"] == ["conditional step"]
+        assert not any("step 2:" in note for note in ambiguous["notes"])
+
+
+@pytest.mark.parametrize(
+    "expr,known",
+    [
+        ("steps.cache.outputs.cache-hit == 'false'", False),
+        ("steps.cache.outputs.cache-hit != 'true'", True),
+        ("steps.cache.outputs.other", False),
+        ("steps.cache.outputs.cache-hit == steps.second.outputs.cache-hit", False),
+    ],
+)
+def test_only_agreeing_miss_values_determine_conditions(expr, known):
+    spec = action_spec(
+        "actions/checkout@v4",
+        before=[
+            {"uses": "actions/cache@v4", "id": "cache"},
+            {"uses": "actions/cache/restore@v4", "id": "second"},
+            {"if": expr, "run": "install"},
+        ],
+    )
+    assert spec["blockers"] == ([] if known else ["conditional step"])
+    assert bool(spec["setup"]) == known
+
+
+def test_cache_renders_values_in_order_and_is_scoped_to_composite(tmp_path):
+    composite(
+        tmp_path,
+        "local",
+        [
+            {"uses": "astral-sh/setup-uv@v6", "id": "inner", "with": {"enable-cache": True}},
+            {"run": "echo ${{ steps.inner.outputs.cache-hit }}"},
+        ],
+    )
+    spec = action_spec("./local", failed=True, repo=tmp_path)
+    assert not spec["blockers"] and spec["repro_command"] == "echo false"
+    spec = action_spec(
+        "actions/checkout@v4",
+        before=[
+            {"run": "echo ${{ steps.future.outputs.cache-hit }}"},
+            {"id": "future", "uses": "actions/setup-python@v5"},
+            {"uses": "./local"},
+            {"run": "echo ${{ steps.inner.outputs.cache-hit }}"},
+        ],
+        repo=tmp_path,
+    )
+    assert spec["blockers"] == [
+        "unresolved expression: ${{ steps.future.outputs.cache-hit }}",
+        "unresolved expression: ${{ steps.inner.outputs.cache-hit }}",
+    ]
+
+
+@pytest.mark.parametrize(
+    "action,options", [("actions/setup-python@v5", {}), ("astral-sh/setup-uv@v6", {"enable-cache": False})]
+)
+def test_disabled_cache_has_empty_output(action, options):
+    spec = action_spec(
+        "actions/checkout@v4",
+        before=[
+            {"id": "cache", "uses": action, "with": options},
+            {"run": "echo [${{ steps.cache.outputs.cache-hit }}]"},
+        ],
+    )
+    assert not spec["blockers"] and spec["setup"][-1]["run"] == "echo []"

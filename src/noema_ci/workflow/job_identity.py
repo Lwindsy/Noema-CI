@@ -2,6 +2,7 @@
 
 import re
 from itertools import product
+from math import prod
 
 from .actions_expression import UNKNOWN as _UNKNOWN
 from .actions_expression import DisplayValue, Partial, evaluate, truth
@@ -9,6 +10,7 @@ from .actions_expression import scalar as _scalar
 
 DEFAULT_RUNNER_MAP = {"ubuntu-latest": "ubuntu-24.04"}
 REPLAY_EVENT = "push"
+REPLAY_BRANCH_PREFIX = "noema-eval/"
 
 # Quoted text may itself contain the closing braces (e.g. format templates).
 EXPRESSION_PATTERN = re.compile(r"(\$\{\{(?:'(?:[^']|'')*'|[^'}]|}(?!}))*}})", re.S)
@@ -35,19 +37,31 @@ def _static(value):
     return (isinstance(value, str) and "${{" not in value) or type(value) in {int, float, bool, type(None)}
 
 
-def _matrix_rows(strategy):
+def _matrix_rows(strategy, *, symbolic=False):
     if not isinstance(strategy, dict):
         return None
     if "matrix" not in strategy:
         return [({}, {})]
     matrix = strategy["matrix"]
-    if not isinstance(matrix, dict) or not _static(matrix):
+    if not isinstance(matrix, dict) or (not symbolic and not _static(matrix)):
         return None
     axes = {key: values for key, values in matrix.items() if key not in {"include", "exclude"}}
     includes, excludes = matrix.get("include", []), matrix.get("exclude", [])
+    if symbolic:
+        dynamic = {
+            key for key, value in axes.items() if isinstance(value, str) and EXPRESSION_PATTERN.fullmatch(value.strip())
+        }
+        if not dynamic or not _static({k: v for k, v in matrix.items() if k not in dynamic}):
+            return None
+        axes.update({key: [_UNKNOWN] for key in dynamic})
     if not all(
         isinstance(items, list) and all(isinstance(item, dict) for item in items) for items in (includes, excludes)
     ) or any(not isinstance(values, list) for values in axes.values()):
+        return None
+
+    if symbolic and (
+        any(dynamic.intersection(rule) for rule in includes + excludes) or prod(map(len, axes.values())) > 256
+    ):
         return None
 
     def equal(left, right):
@@ -76,7 +90,11 @@ def _matrix_rows(strategy):
     return rows + added
 
 
-def _contexts(matrix, env, runner_os, github):
+def _partial_steps(value):
+    return Partial({key: _partial_steps(item) for key, item in value.items()}) if isinstance(value, dict) else value
+
+
+def _contexts(matrix, env, runner_os, github, *, inputs=_UNKNOWN, steps=None):
     # Local Linux containers target x86-64; use /tmp for runner scratch and /opt/hostedtoolcache for tools.
     runner = Partial(os=runner_os, arch="X64", debug="", temp="/tmp", tool_cache="/opt/hostedtoolcache")
     if isinstance(env, dict):
@@ -88,6 +106,8 @@ def _contexts(matrix, env, runner_os, github):
         github=Partial(getattr(matrix, "github", {}) | (github or {})),
         strategy=getattr(matrix, "strategy", _UNKNOWN),
         secrets=Partial(github_token=""),
+        inputs=inputs,
+        steps=_UNKNOWN if steps is None else _partial_steps(steps),
     )
 
 
@@ -210,10 +230,9 @@ def _job_matches(names, parsed, *, locating=False, github=None):
     return result
 
 
-def render_value(value, matrix, env, *, runner_os=None, github=None, inputs=_UNKNOWN):
+def render_value(value, matrix, env, *, runner_os=None, github=None, inputs=_UNKNOWN, steps=None):
     """Substitute known values, leaving unresolved expressions available for diagnostics."""
-    contexts = _contexts(matrix, env, runner_os, github)
-    contexts["inputs"] = inputs
+    contexts = _contexts(matrix, env, runner_os, github, inputs=inputs, steps=steps)
 
     def replace(match):
         resolved = _scalar(evaluate(match[0][3:-2], contexts))
@@ -222,15 +241,14 @@ def render_value(value, matrix, env, *, runner_os=None, github=None, inputs=_UNK
     return EXPRESSION_PATTERN.sub(replace, _scalar(value))
 
 
-def evaluate_condition(expression, *, matrix, env, github=None, before_failure=True, inputs=_UNKNOWN):
+def evaluate_condition(expression, *, matrix, env, github=None, before_failure=True, inputs=_UNKNOWN, steps=None):
     """Evaluate an archived step condition; None means the outcome depends on missing evidence."""
     if not isinstance(expression, str):
         return None if isinstance(expression, (dict, list)) else truth(expression)
     text = expression.strip()
     if EXPRESSION_PATTERN.fullmatch(text):
         text = text[3:-2]
-    contexts = _contexts(matrix, env, "Linux", github)
-    contexts["inputs"] = inputs
+    contexts = _contexts(matrix, env, "Linux", github, inputs=inputs, steps=steps)
     result = truth(evaluate(text, contexts, before_failure=before_failure))
     return None if result is _UNKNOWN else result
 
@@ -282,6 +300,54 @@ def _infer_matrix(job, key, name):
         if isinstance(target, dict) and len(values) == 1:
             target[path[-1]] = DisplayValue(next(iter(values)))
     return matrix
+
+
+def _common_values(rows):
+    return {
+        k: v
+        for k, v in rows[0].items()
+        if v is not _UNKNOWN and all(k in r and repr(r[k]) == repr(v) for r in rows[1:])
+    }
+
+
+def _refine_matrix(job, key, recorded, captures, github):
+    rows = _matrix_rows(job.get("strategy"), symbolic=True)
+    if not rows:
+        return
+    display = job.get("name", key)
+    if not isinstance(display, str):
+        return
+    matches = []
+    for original, row in rows:
+        if "${{" in display:
+            pattern, _ = _name_pattern(display, row, github)
+            if not re.fullmatch(pattern, recorded):
+                continue
+        else:
+            known_captures = ((value, _scalar(row.get(k, _UNKNOWN))) for k, value in captures.items())
+            if any(
+                mapped_job_name(value, DEFAULT_RUNNER_MAP) != mapped_job_name(actual, DEFAULT_RUNNER_MAP)
+                for value, actual in known_captures
+                if actual is not _UNKNOWN
+            ):
+                continue
+            label = mapped_job_name(normalize_job_name(display), DEFAULT_RUNNER_MAP)
+            pattern = _default_pattern(label, original, row, nested=True)
+            if recorded != label:
+                if pattern and not re.fullmatch(pattern, recorded):
+                    continue
+                # A wildcard can add or omit suffix entries; static original values must still be present.
+                suffix = ", " + recorded[len(label) + 2 : -1] + ", "
+                known = (_scalar(v) for v in original.values())
+                if any(
+                    f", {mapped_job_name(v, DEFAULT_RUNNER_MAP)}, " not in suffix
+                    for v in known
+                    if v not in (_UNKNOWN, "")
+                ):
+                    continue
+        matches.append(row)
+    if matches:
+        captures.update(_common_values(matches))
 
 
 def _runner_blocker(runner, matrix):
@@ -377,9 +443,9 @@ def locate_failure(task, workflow):
                 # Ambiguous static rows only establish values common to every row.
                 rows = [row for _, _, row in candidates]
                 matrix.clear()
-                matrix.update(
-                    {k: v for k, v in rows[0].items() if all(k in r and repr(r[k]) == repr(v) for r in rows[1:])}
-                )
+                matrix.update(_common_values(rows))
+            else:
+                _refine_matrix(job, key, name, matrix, github)
         matrix.github = dict(github, job=key)
         if blocker := _runner_blocker(job.get("runs-on"), matrix):
             reasons.append(blocker)

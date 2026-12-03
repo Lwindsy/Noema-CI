@@ -5,10 +5,11 @@ import shlex
 from pathlib import Path
 
 from ..repro.docker import DEFAULT_IMAGE, WORKDIR
-from ..workflow.actions_expression import EXPRESSION_TOKEN, Partial
+from ..workflow.actions_expression import EXPRESSION_TOKEN, KnownPrefix, Partial
 from ..workflow.job_identity import (
     DEFAULT_RUNNER_MAP,
     EXPRESSION_PATTERN,
+    REPLAY_BRANCH_PREFIX,
     REPLAY_EVENT,
     _step_index,
     evaluate_condition,
@@ -327,6 +328,8 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
         workspace=WORKDIR,
         event_name=REPLAY_EVENT,
         ref_type="branch",
+        ref=KnownPrefix("refs/heads/" + REPLAY_BRANCH_PREFIX),
+        ref_name=KnownPrefix(REPLAY_BRANCH_PREFIX),
         head_ref="",
         base_ref="",
         event=Partial(pull_request=None, inputs=None),

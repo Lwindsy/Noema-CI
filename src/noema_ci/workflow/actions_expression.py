@@ -24,6 +24,16 @@ class Partial(dict):
     """Unrecorded properties in this context have unknown values."""
 
 
+class KnownPrefix:
+    """A string known to start with this prefix and end in a nonempty, unknown suffix."""
+
+    def __init__(self, prefix):
+        self.prefix = prefix.casefold()
+
+    def could_equal(self, text):
+        return text.startswith(self.prefix) and len(text) > len(self.prefix)
+
+
 class DisplayValue(str):
     """A matrix value recovered from a display name has lost its scalar type."""
 
@@ -71,6 +81,11 @@ def _number(value):
 def _compare(op, left, right):
     if left in _UNRESOLVED or right in _UNRESOLVED:
         return UNKNOWN
+    if isinstance(left, KnownPrefix) or isinstance(right, KnownPrefix):
+        prefix, literal = (left, right) if isinstance(left, KnownPrefix) else (right, left)
+        if isinstance(literal, str) and op in {"==", "!="} and not prefix.could_equal(literal.casefold()):
+            return op == "!="
+        return UNKNOWN
     if isinstance(left, DisplayValue) or isinstance(right, DisplayValue):
         options = {
             _compare(op, a, b)
@@ -102,7 +117,7 @@ def _binary(op, left, right):
 
 
 def _property(value, key):
-    if value in _UNRESOLVED or key in _UNRESOLVED:
+    if value in _UNRESOLVED or key in _UNRESOLVED or isinstance(key, KnownPrefix):
         return UNKNOWN
     if isinstance(value, dict) and isinstance(key, str):
         for name, item in value.items():
@@ -123,6 +138,19 @@ def _function(name, args, before_failure):
     if name == "contains" and len(args) == 2 and isinstance(args[0], list):
         matches = [_compare("==", item, args[1]) for item in args[0]]
         return True if True in matches else UNKNOWN if UNKNOWN in matches else False
+    if len(args) == 2 and name in {"startswith", "endswith", "contains"}:
+        left, right = args
+        if isinstance(left, KnownPrefix) and isinstance(right, str):
+            prefix, needle = left.prefix, right.casefold()
+            if name == "startswith":
+                return True if prefix.startswith(needle) else UNKNOWN if needle.startswith(prefix) else False
+            if not needle or (name == "contains" and needle in prefix):
+                return True
+            return UNKNOWN
+        if isinstance(right, KnownPrefix) and isinstance(left, str):
+            text = left.casefold()
+            possible = right.could_equal(text) if name == "startswith" else right.prefix in text[:-1]
+            return UNKNOWN if possible else False
     strings = [scalar(value) for value in args]
     if name == "format" and strings and isinstance(strings[0], str):
         parts = []

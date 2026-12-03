@@ -12,7 +12,7 @@ from .bench.task import read_tasks
 from .diagnosis.dossier import build_dossier, render_dossier
 from .diagnosis.dossier_render import DEFAULT_MAX_TOKENS
 from .diagnosis.triage import route, triage
-from .experiment import pilot, validity
+from .experiment import baseline_steps, pilot, validity
 from .github import eval_forks
 from .repair.policy import check_policy
 
@@ -58,6 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     eval_forks.register_cli(commands)
     pilot.register_cli(commands)
     validity.register_cli(commands)
+    actions = next(a for a in commands.choices["validity"]._actions if isinstance(a, argparse._SubParsersAction))
+    baseline_steps.register_cli(actions)
     policy = commands.add_parser("policy", help="Check proposed changes against CI repair rules")
     policy.add_argument("--workspace", type=Path, required=True)
     policy.add_argument("--base", required=True)
@@ -91,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "pilot":
             return pilot.run_cli(args)
         if args.command == "validity":
-            (validity.run if args.action == "run" else validity.report)(args)
+            {"run": validity.run, "report": validity.report, "steps": baseline_steps.run}[args.action](args)
             return 0
         if args.command == "dossier":
             data = _load_dossier(args)

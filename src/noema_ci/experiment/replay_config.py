@@ -40,6 +40,31 @@ def _endpoint(x):
     return url.scheme in ("https", "http") and url.hostname and url.username is None and not (url.query or url.fragment)
 
 
+def _action_pins(value):
+    if not isinstance(value, dict):
+        return False
+    seen = set()
+    for key, sha in value.items():
+        if not isinstance(key, str) or not re.fullmatch(
+            r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+@[^\x00-\x20\x7f~^:?*\\\[]+", key, re.ASCII
+        ):
+            return False
+        action, _, ref = key.partition("@")
+        identity = (action.lower(), ref)
+        if identity in seen or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+            return False
+        if (
+            ref == "@"
+            or "@{" in ref
+            or ".." in ref
+            or ref.endswith(".")
+            or any(not part or part.startswith(".") or part.endswith(".lock") for part in ref.split("/"))
+        ):
+            return False
+        seen.add(identity)
+    return True
+
+
 def validate_config(data):
     obj = lambda x: isinstance(x, dict)
     positive = lambda x: _amount(x) and x > 0
@@ -67,6 +92,7 @@ def validate_config(data):
             triage=lambda x: x is None or obj(x),
             allow_test=lambda x: type(x) is bool,
             task_file=_text,
+            action_pins=_action_pins,
             learning=obj,
             skills=obj,
         ),

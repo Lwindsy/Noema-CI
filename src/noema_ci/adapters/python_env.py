@@ -2,15 +2,22 @@
 
 import re
 import shlex
+from copy import copy
+from itertools import product
 from pathlib import Path
 
+from ..experiment.outer_loop import rewrite_runners
 from ..repro.docker import DEFAULT_IMAGE, WORKDIR
 from ..workflow.actions_expression import EXPRESSION_TOKEN, KnownPrefix, Partial
 from ..workflow.job_identity import (
+    DEFAULT_RUNNER_MAP,
     EXPRESSION_PATTERN,
     REPLAY_BRANCH_PREFIX,
     REPLAY_EVENT,
+    _step_index,
     evaluate_condition,
+    mapped_job_name,
+    normalize_job_name,
     parse_workflow,
     render_value,
 )
@@ -156,10 +163,19 @@ def _codespell(inputs, ref, repo):
 
 
 def _typos(inputs, ref, repo):
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", ref):
-        raise ValueError("typos release tag required")
+    prefix = ""
+    if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
+        source = f"https://raw.githubusercontent.com/crate-ci/typos/{ref}/action/entrypoint.sh"
+        # Read the release number as data. A changed entrypoint without one literal version fails setup.
+        extract = r"import re,sys; v, = re.findall(r'^[ \t]*VERSION=(\d+\.\d+\.\d+)[ \t]*$', sys.stdin.read(), re.M); print(v)"
+        prefix = (
+            f'entry=$(curl -fsSL "{source}") && version=$(printf "%s" "$entry" | python -c {shlex.quote(extract)}) && '
+        )
+        ref = "v${version}"
+    elif not re.fullmatch(r"v\d+\.\d+\.\d+", ref):
+        raise ValueError("typos release tag or action pin required")
     url = f"https://github.com/crate-ci/typos/releases/download/{ref}/typos-{ref}-$(uname -m)-unknown-linux-musl.tar.gz"
-    install = (
+    install = prefix + (
         f'archive=$(mktemp) && curl -fsSL "{url}" -o "$archive" && mkdir -p "$HOME/.local/bin"'
         ' && tar -xzf "$archive" -C "$HOME/.local/bin" ./typos && rm "$archive"'
     )
@@ -261,7 +277,142 @@ def _wayback_url(service):
     return None
 
 
-def env_spec(workflow, repo):
+def _record_miss(cache, step, action):
+    if not step.get("id"):
+        return
+    inputs = step.get("with", {})
+    # actions/cache leaves a miss unset, but reports false when the cache service is unavailable.
+    values = ("", "false")
+    if action == "actions/setup-python":
+        if not inputs.get("cache"):
+            values = ("",)
+    elif action == "astral-sh/setup-uv":
+        enabled = str(inputs.get("enable-cache", "auto")).lower()
+        restore = str(inputs.get("restore-cache", True)).lower()
+        if enabled == "false":
+            values = ("",)
+        elif enabled == "true" and restore == "true":
+            values = ("false",)
+    elif action not in ("actions/cache", "actions/cache/restore"):
+        return
+    cache[step["id"].casefold()] = values
+
+
+def _cache_references(expr, cache):
+    # Literal property paths may use dots or quoted subscripts. A dynamic subscript can select any matching ID.
+    tokens = EXPRESSION_TOKEN.findall(str(expr).casefold())
+    refs = set()
+    for i, token in enumerate(tokens):
+        if token != "steps" or (i and tokens[i - 1] == "."):
+            continue
+        path = []
+        j = i + 1
+        for _ in range(3):
+            if tokens[j : j + 1] == ["."] and j + 1 < len(tokens):
+                path.append(tokens[j + 1])
+                j += 2
+            elif (
+                tokens[j : j + 1] == ["["]
+                and j + 2 < len(tokens)
+                and tokens[j + 1].startswith("'")
+                and tokens[j + 2] == "]"
+            ):
+                path.append(tokens[j + 1][1:-1].replace("''", "'"))
+                j += 3
+            else:
+                break
+        if path[1:] == ["outputs", "cache-hit"][: len(path[1:])]:
+            refs.update(cache.keys() if not path else cache.keys() & {path[0]})
+    return sorted(refs)
+
+
+def _with_misses(expr, cache, evaluate, unknown):
+    static = evaluate(None)
+    if static != unknown or not cache:
+        return static, False
+    refs = _cache_references(expr, cache)
+    if not refs:
+        return static, False
+    # Leave large, ambiguous cross-products unresolved rather than guessing correlations between caches.
+    if sum(len(cache[key]) > 1 for key in refs) > 8:
+        return unknown, True
+    results = set()
+    for values in product(*(cache[key] for key in refs)):
+        result = evaluate({key: {"outputs": {"cache-hit": value}} for key, value in zip(refs, values)})
+        if result == unknown or (results and result not in results):
+            return unknown, True
+        results.add(result)
+    return results.pop(), True
+
+
+def _aligned_steps(baseline, job_name, steps, end, matrix, env):
+    if not baseline or not job_name:
+        return None
+
+    def mapped(name):
+        return mapped_job_name(normalize_job_name(name), DEFAULT_RUNNER_MAP)
+
+    jobs = [job for job in baseline["jobs"] if mapped(job["name"]) == mapped(job_name)]
+    if len(jobs) != 1 or jobs[0]["conclusion"] != "failure":
+        return None
+    rows = [
+        r
+        for r in jobs[0]["steps"]
+        if r["name"] not in {"Set up job", "Initialize containers", "Stop containers", "Complete job"}
+        and not r["name"].startswith(("Pre ", "Post "))
+    ]
+    if len(rows) != len(steps) or rows[end]["conclusion"] != "failure":
+        return None
+    previous = 0
+    for step, row in zip(steps, rows):
+        if (
+            row["status"] != "completed"
+            or row["number"] <= previous
+            or _step_index([step], [row["name"]], matrix, env) != 0
+        ):
+            return None
+        previous = row["number"]
+    return [row["conclusion"] for row in rows]
+
+
+def _planning_matrix(job, matrix):
+    """Project the located row onto the literal matrix cells changed in the pushed workflow."""
+    original = job.get("strategy", {}).get("matrix")
+    source = getattr(matrix, "workflow_text", None)
+    if not matrix or not isinstance(original, dict) or not source:
+        return matrix
+    pushed, edits, _ = rewrite_runners(source, DEFAULT_RUNNER_MAP)
+    if not edits:
+        return matrix
+    rewritten = parse_workflow(pushed, preserve_versions=True)["jobs"][matrix.github["job"]]["strategy"]["matrix"]
+    if original == rewritten:
+        return matrix
+    result = copy(matrix)
+    for key in matrix:
+        # The locator retains the selected YAML cell from its axis or include row. A value inferred
+        # only from a display name has no literal cell for rewrite_runners to replace.
+        axis = original.get(key)
+        cells = list(zip(axis, rewritten[key], strict=True)) if isinstance(axis, list) else []
+        if isinstance(original.get("include"), list):
+            cells.extend(
+                (old[key], new[key])
+                for old, new in zip(original["include"], rewritten["include"], strict=True)
+                if isinstance(old, dict) and key in old
+            )
+        if getattr(matrix, "partial", False):
+            # Equal archived values can cease to agree after rewriting (e.g. an alias and a literal).
+            possible = [new for old, new in cells if old == matrix[key]]
+            if possible and any(value != possible[0] for value in possible):
+                del result[key]
+                continue
+        for old, new in cells:
+            if old is matrix[key] and old != new:
+                result[key] = new
+                break
+    return result
+
+
+def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=None):
     """Describe the archived steps through the failure without executing them."""
     blockers = list(workflow["blockers"])
     spec = dict(
@@ -277,7 +428,8 @@ def env_spec(workflow, repo):
     )
     if blockers:
         return spec
-    job, matrix = workflow["job"], workflow["matrix"]
+    job = workflow["job"]
+    matrix = _planning_matrix(job, workflow["matrix"])
     root, end = workflow["workflow"], workflow["step_index"]
 
     # Replay pushes a branch. Keep unobserved push payload fields unknown.
@@ -313,12 +465,24 @@ def env_spec(workflow, repo):
         inputs, action_path = bindings
         return dict(github=dict(github, action_path=action_path), inputs=inputs)
 
-    def resolve(value, env, *, version=False, bindings=None):
+    def resolve(value, env, *, version=False, bindings=None, cache=None):
         if isinstance(value, dict):
-            return {k: resolve(v, env, bindings=bindings) for k, v in value.items()}
+            return {k: resolve(v, env, bindings=bindings, cache=cache) for k, v in value.items()}
         if isinstance(value, list):
-            return [resolve(v, env, bindings=bindings) for v in value]
-        text = render_value(value, matrix, env, runner_os="Linux", **step_context(bindings))
+            return [resolve(v, env, bindings=bindings, cache=cache) for v in value]
+
+        def render(part, steps=None):
+            return render_value(part, matrix, env, runner_os="Linux", **step_context(bindings), steps=steps)
+
+        if cache and isinstance(value, str):
+
+            def substitute(match):
+                expr = match[0]
+                return _with_misses(expr, cache, lambda states: render(expr, states), expr)[0]
+
+            text = EXPRESSION_PATTERN.sub(substitute, value)
+        else:
+            text = render(value)
         for expression in EXPRESSION_PATTERN.findall(text):
             secrets = list(private_secrets(expression))
             if secrets:
@@ -344,17 +508,43 @@ def env_spec(workflow, repo):
     versions = set()
     defaults = {**root.get("defaults", {}).get("run", {}), **job.get("defaults", {}).get("run", {})}
     exports = {}
+    observed = _aligned_steps(baseline_steps, job_name, job["steps"], end, matrix, env)
+    contradiction = None
 
-    def expand(step, observed_failure, inherited, bindings, depth):
+    def expand(step, observed_failure, inherited, bindings, depth, cache, step_index=None):
         scope = env | exports | inherited
-        if "if" in step and not observed_failure:
-            expr = step["if"]
-            active = evaluate_condition(expr, matrix=matrix, env=scope, **step_context(bindings))
-            if active is not True:
-                if active is not False:
-                    blockers.append("conditional step")
-                    blockers.extend(f"secret: {s}" for s in private_secrets(str(expr)))
-                return
+        nonlocal contradiction
+
+        def condition(expression):
+            return _with_misses(
+                expression,
+                cache,
+                lambda states: evaluate_condition(
+                    expression, matrix=matrix, env=scope, **step_context(bindings), steps=states
+                ),
+                None,
+            )
+
+        active = True
+        outcome = observed[step_index] if observed is not None and step_index is not None else None
+        if "if" in step and (not observed_failure or outcome is not None):
+            active, local_condition = condition(step["if"])
+            if local_condition:
+                # A warm baseline cannot decide a condition that depends on a local cold cache.
+                outcome = None
+        if outcome is not None and active is not None and active != (outcome != "skipped"):
+            contradiction = step_index
+        if active is None and outcome is not None and not observed_failure:
+            if outcome in ("success", "skipped") or (
+                outcome == "failure" and condition(step.get("continue-on-error", False))[0] is True
+            ):
+                active = outcome != "skipped"
+                spec["notes"].append(f"Used baseline observation for step {step_index + 1}: {outcome}.")
+        if not observed_failure and active is not True:
+            if active is None:
+                blockers.append("conditional step")
+                blockers.extend(f"secret: {s}" for s in private_secrets(str(step["if"])))
+            return
         uses = step.get("uses", "")
         action = uses.partition("@")[0].lower()
         step_env = step.get("env", {})
@@ -362,8 +552,9 @@ def env_spec(workflow, repo):
             blockers.append("unresolved expression: " + str(step_env))
             return
         if not observed_failure and action in _SKIP:
+            _record_miss(cache, step, action)
             return
-        scoped = inherited | resolve(step_env, scope, bindings=bindings)
+        scoped = inherited | resolve(step_env, scope, bindings=bindings, cache=cache)
         overrides = exports | scoped
         scope = env | overrides
         if uses.startswith("./"):
@@ -376,9 +567,10 @@ def env_spec(workflow, repo):
                     raise ValueError("invalid composite steps")
                 values = {k: v.get("default", "") for k, v in declared.items()}
                 values.update(step.get("with", {}))
-                nested = resolve(values, scope, bindings=bindings), WORKDIR + "/" + Path(uses).as_posix()
+                nested = resolve(values, scope, bindings=bindings, cache=cache), WORKDIR + "/" + Path(uses).as_posix()
+                nested_cache = {}
                 for child in steps:
-                    yield from expand(child, False, scoped, nested, depth + 1)
+                    yield from expand(child, False, scoped, nested, depth + 1, nested_cache)
             except FileNotFoundError:
                 blockers.append(label)
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
@@ -387,16 +579,18 @@ def env_spec(workflow, repo):
 
         # Conditions in later leaves must see exports before the final reproduction leaf is inferred.
         if action == "astral-sh/setup-uv":
-            python = resolve(step.get("with", {}).get("python-version", ""), scope, bindings=bindings)
+            python = resolve(step.get("with", {}).get("python-version", ""), scope, bindings=bindings, cache=cache)
             if python:
                 exports["UV_PYTHON"] = python
-        yield step, scope, overrides, bindings
+        yield step, scope, overrides, bindings, cache.copy()
+        if not observed_failure:
+            _record_miss(cache, step, action)
 
     def process(leaf, failed):
-        step, scope, overrides, bindings = leaf
+        step, scope, overrides, bindings, cache = leaf
 
         def field(value):
-            return resolve(value, scope, bindings=bindings)
+            return resolve(value, scope, bindings=bindings, cache=cache)
 
         def setup(command, directory=None):
             name = field(step["name"]) if "name" in step else "Run " + command.partition("\n")[0]
@@ -410,7 +604,9 @@ def env_spec(workflow, repo):
                 field(value)
         inputs = dict(step.get("with", {}))
         if action == "actions/setup-python" and not failed:
-            versions.add(resolve(inputs.pop("python-version", ""), scope, version=True, bindings=bindings).strip())
+            versions.add(
+                resolve(inputs.pop("python-version", ""), scope, version=True, bindings=bindings, cache=cache).strip()
+            )
             field(inputs)
             return
         if uses:
@@ -429,9 +625,17 @@ def env_spec(workflow, repo):
                     unknown = inputs.keys() - supported.keys()
                     if unknown:
                         raise ValueError("unsupported input: " + ", ".join(sorted(unknown)))
+                    values = supported | field(inputs)
+                    for key, sha in (action_pins or {}).items():
+                        owner_action, _, pinned_ref = key.partition("@")
+                        if owner_action.lower() == action and pinned_ref == ref:
+                            if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+                                raise ValueError("invalid action pin")
+                            ref = sha.lower()
+                            spec["notes"].append(f"Using action pin {uses} at {ref}.")
+                            break
                     if not re.fullmatch(r"[\w./-]+", ref):
                         raise ValueError("unsupported action ref")
-                    values = supported | field(inputs)
                     if callable(translate):
                         installs, command = translate(values, ref, repo)
                     else:
@@ -461,9 +665,10 @@ def env_spec(workflow, repo):
         else:
             setup(command, directory)
 
+    job_cache = {}
     for i, step in enumerate(job["steps"][: end + 1]):
         failed = i == end
-        leaves = list(expand(step, failed, {}, None, 0))
+        leaves = list(expand(step, failed, {}, None, 0, job_cache, i))
         if failed and step.get("uses", "").startswith("./"):
             if leaves:
                 spec["notes"].append(f"Inferred reproduction from the last executable step of {step['uses']}.")
@@ -471,6 +676,36 @@ def env_spec(workflow, repo):
                 blockers.append(f"failed action: {step['uses']} (no executable composite step)")
         for index, leaf in enumerate(leaves):
             process(leaf, failed and index == len(leaves) - 1)
+    if observed is not None:
+        # Without a status function GitHub also requires success() after a failed step.
+        context = dict(matrix=matrix, env=env | exports, **step_context(None))
+        continued = evaluate_condition(job["steps"][end].get("continue-on-error", False), **context)
+        for i in range(end + 1, len(observed)):
+            expr = job["steps"][i].get("if", True)
+            active = evaluate_condition(expr, before_failure=False, **context)
+            tokens = EXPRESSION_TOKEN.findall(str(expr).lower())
+            status_test = any(
+                t in {"success", "failure", "always", "cancelled"} and nxt == "(" for t, nxt in zip(tokens, tokens[1:])
+            )
+            if not status_test:
+                if continued is False:
+                    active = False
+                elif active is True and continued is None:
+                    active = None
+            if active is not None and active != (observed[i] != "skipped"):
+                contradiction = i
+            if observed[i] == "failure" and continued is not False:
+                ignored = evaluate_condition(
+                    job["steps"][i].get("continue-on-error", False), before_failure=False, **context
+                )
+                if ignored is not True:
+                    continued = ignored
+        if contradiction is not None:
+            fallback = env_spec(workflow, repo, action_pins=action_pins)
+            fallback["notes"].append(
+                f"Discarded baseline observations: condition contradicts step {contradiction + 1}."
+            )
+            return fallback
     if len(versions) == 1 and re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version := versions.pop()):
         spec["image"] = f"python:{version}"
     else:

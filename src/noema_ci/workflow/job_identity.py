@@ -459,6 +459,7 @@ def locate_failure(task, workflow):
         steps = job.get("steps", [])
         index = _step_index(steps, failure["steps"], matrix, env)
         if index is not None:
+            matrix.workflow_text = workflow
             # The environment adapter consumes mappings, including whole-object matrix substitutions.
             steps = list(steps)
             for i, step in enumerate(steps[: index + 1]):

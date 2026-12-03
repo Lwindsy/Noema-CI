@@ -1,13 +1,17 @@
 import json
+import shlex
+import subprocess
+import sys
 from textwrap import indent
 from types import SimpleNamespace
 
 import pytest
 
 from noema_ci.adapters import get_adapter
-from noema_ci.experiment.outer_loop import rewrite_trigger
+from noema_ci.experiment.outer_loop import rewrite_runners, rewrite_trigger
 from noema_ci.repro.docker import DEFAULT_IMAGE
 from noema_ci.workflow.job_identity import (
+    DEFAULT_RUNNER_MAP,
     REPLAY_EVENT,
     evaluate_condition,
     job_name_candidates,
@@ -672,6 +676,135 @@ def test_archived_job_names_do_not_assume_replay_event():
     assert job_name_candidates(names, workflow) == {name: [("build", "possible")] for name in names}
 
 
+def test_branch_check_action_uses_only_the_pinned_entrypoint():
+    located = locate("jobs: {build: {runs-on: ubuntu-latest, steps: [{name: Test, uses: 'Crate-CI/Typos@Master'}]}}")
+    original = adapter.env_spec(located, None)
+    assert "pin required" in original["blockers"][0]
+    sha = "bc" * 20
+    assert adapter.env_spec(located, None, action_pins={"crate-ci/typos@master": sha}) == original
+    pinned = adapter.env_spec(located, None, action_pins={"crate-ci/typos@Master": sha})
+    assert not pinned["blockers"] and any(sha in note for note in pinned["notes"])
+    (install,) = pinned["setup"]
+    assert sha + "/action/entrypoint.sh" in install["run"] and "Master" not in install["run"]
+    assert pinned["repro_command"] == "targets=.; typos $targets"
+
+    # Exercise the generated parser with synthetic entrypoints; no download or shell is needed.
+    extract = shlex.split(install["run"].split(" | python -c ", 1)[1].split(") && archive=", 1)[0])[0]
+    for script, expected in (
+        ("  VERSION=9.8.7", "9.8.7"),
+        ("VERSION=latest", None),
+        ("VERSION=1.2.3\\nVERSION=2.3.4", None),
+    ):
+        parsed = subprocess.run([sys.executable, "-c", extract], input=script, text=True, capture_output=True)
+        assert (parsed.stdout.strip() if parsed.returncode == 0 else None) == expected
+
+
+def observed_fixture(outcome="success", ignore=False):
+    steps = [
+        {"name": "Prepare", "if": "needs.plan.outputs.install", "continue-on-error": ignore, "run": "install"},
+        {"if": "matrix.os == 'ubuntu-latest'", "run": "check"},
+        {"name": "Test", "run": "pytest"},
+        {"name": "Later", "run": "cleanup"},
+    ]
+    workflow = {
+        "jobs": {
+            "build": {"strategy": {"matrix": {"os": ["ubuntu-latest"]}}, "runs-on": "ubuntu-latest", "steps": steps}
+        }
+    }
+    name = "build (ubuntu-latest)"
+    located = locate(json.dumps(workflow), name)
+    rows = [
+        ("Set up job", "success"),
+        ("Initialize containers", "success"),
+        ("Pre helpers", "success"),
+        ("Prepare", outcome),
+        ("Run check", "success"),
+        ("Test", "failure"),
+        ("Later", "skipped"),
+        ("Post helpers", "success"),
+        ("Complete job", "success"),
+    ]
+    job = dict(
+        id=1,
+        name="build (ubuntu-24.04)",
+        conclusion="failure",
+        steps=[
+            dict(number=n, name=label, status="completed", conclusion=result)
+            for n, (label, result) in enumerate(rows, 1)
+        ],
+    )
+    return located, name, dict(task_id="fixture", run_id=123, repository="example/fixture", jobs=[job])
+
+
+@pytest.mark.parametrize(
+    ("outcome", "ignore", "expected"),
+    [
+        ("skipped", False, False),
+        ("success", False, True),
+        ("failure", True, True),
+        ("failure", False, None),
+        ("cancelled", False, None),
+        ("failure", "needs.ignore", None),
+    ],
+)
+def test_baseline_supplies_only_observed_top_level_execution(outcome, ignore, expected):
+    located, name, data = observed_fixture(outcome, ignore)
+    spec = adapter.env_spec(located, None, baseline_steps=data, job_name=name)
+    assert spec["blockers"] == (["conditional step"] if expected is None else [])
+    assert [s["run"] for s in spec["setup"]] == (["install", "check"] if expected else ["check"])
+    notes = [n for n in spec["notes"] if "Used baseline" in n]
+    assert notes == ([] if expected is None else [f"Used baseline observation for step 1: {outcome}."])
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    ["missing", "no job", "duplicate job", "job conclusion", "count", "name", "order", "failure", "incomplete"],
+)
+def test_misaligned_baseline_retains_original_plan(mismatch):
+    located, name, data = observed_fixture()
+    job = data["jobs"][0]
+    rows = job["steps"]
+    if mismatch == "missing":
+        data = None
+    elif mismatch == "no job":
+        job["name"] = "other"
+    elif mismatch == "duplicate job":
+        data["jobs"].append(dict(job))
+    elif mismatch == "job conclusion":
+        job["conclusion"] = "cancelled"
+    elif mismatch == "count":
+        rows.pop(4)
+    elif mismatch == "name":
+        rows[3]["name"] = "Different step"
+    elif mismatch == "order":
+        rows[4]["number"] = rows[3]["number"]
+    elif mismatch == "incomplete":
+        rows[3]["status"] = "in_progress"
+    else:
+        rows[5]["conclusion"] = "success"
+    assert adapter.env_spec(located, None, baseline_steps=data, job_name=name) == adapter.env_spec(located, None)
+
+
+@pytest.mark.parametrize(("index", "outcome"), [(4, "skipped"), (6, "success")])
+def test_contradiction_discards_every_observation(index, outcome):
+    located, name, data = observed_fixture()
+    data["jobs"][0]["steps"][index]["conclusion"] = outcome
+    original = adapter.env_spec(located, None)
+    checked = adapter.env_spec(located, None, baseline_steps=data, job_name=name)
+    note = checked["notes"].pop()
+    assert "condition contradicts step" in note and checked == original
+
+
+def test_observed_run_does_not_invent_step_outputs_or_composite_conditions(tmp_path):
+    located, name, data = observed_fixture()
+    located["job"]["steps"][0].update(id="prep", uses="./prepare")
+    del located["job"]["steps"][0]["run"]
+    composite(tmp_path, "prepare", [{"if": "needs.inner", "run": "nested"}])
+    located["job"]["steps"][2]["run"] = "echo ${{ steps.prep.outputs.result }}"
+    spec = adapter.env_spec(located, tmp_path, baseline_steps=data, job_name=name)
+    assert spec["blockers"] == ["conditional step", "unresolved expression: ${{ steps.prep.outputs.result }}"]
+
+
 def test_include_consensus_with_dynamic_axis():
     def matrix(label, name, include, exclude=()):
         strategy = {
@@ -756,3 +889,200 @@ def test_only_supplied_step_facts_are_known():
         template = "${{ " + expr + " }}"
         assert evaluate_condition(expr, **args) is None and render_value(template, **args) == template
     assert evaluate_condition("steps.cache.outputs.hit", matrix={}, env={}) is None
+
+
+@pytest.mark.parametrize(
+    "uses,options",
+    [
+        ("actions/cache@v4", {}),
+        ("actions/cache/restore@v4", {}),
+        ("actions/setup-python@v5", {"cache": "pip", "python-version": "3.12"}),
+        ("astral-sh/setup-uv@v6", {"enable-cache": True}),
+    ],
+)
+def test_local_cold_cache_precedes_warm_baseline(uses, options):
+    steps = [
+        {"id": "cache", "name": "Cache", "uses": uses, "with": options},
+        {"if": "steps['CACHE'].outputs['cache-hit'] != 'true'", "name": "Install", "run": "install"},
+        {"if": "needs.build", "name": "Prepare", "run": "prepare"},
+        {"name": "Test", "run": "check"},
+    ]
+    located = locate(json.dumps({"jobs": {"build": {"runs-on": "ubuntu-latest", "steps": steps}}}))
+    data = dict(
+        jobs=[
+            dict(
+                name="build",
+                conclusion="failure",
+                steps=[
+                    dict(name=s["name"], number=i, status="completed", conclusion=c)
+                    for i, (s, c) in enumerate(zip(steps, ["success", "skipped", "success", "failure"]), 1)
+                ],
+            )
+        ]
+    )
+    spec = adapter.env_spec(located, None, job_name="build", baseline_steps=data)
+    assert not spec["blockers"] and [s["run"] for s in spec["setup"]][-2:] == ["install", "prepare"]
+    assert [n for n in spec["notes"] if "baseline" in n] == ["Used baseline observation for step 3: success."]
+
+    if uses.startswith("actions/cache"):
+        located["job"]["steps"][1]["if"] = "steps.cache.outputs.cache-hit == 'false'"
+        ambiguous = adapter.env_spec(located, None, job_name="build", baseline_steps=data)
+        assert ambiguous["blockers"] == ["conditional step"]
+        assert not any("step 2:" in note for note in ambiguous["notes"])
+
+
+@pytest.mark.parametrize(
+    "expr,known",
+    [
+        ("steps.cache.outputs.cache-hit == 'false'", False),
+        ("steps.cache.outputs.cache-hit != 'true'", True),
+        ("steps.cache.outputs.other", False),
+        ("steps.cache.outputs.cache-hit == steps.second.outputs.cache-hit", False),
+    ],
+)
+def test_only_agreeing_miss_values_determine_conditions(expr, known):
+    spec = action_spec(
+        "actions/checkout@v4",
+        before=[
+            {"uses": "actions/cache@v4", "id": "cache"},
+            {"uses": "actions/cache/restore@v4", "id": "second"},
+            {"if": expr, "run": "install"},
+        ],
+    )
+    assert spec["blockers"] == ([] if known else ["conditional step"])
+    assert bool(spec["setup"]) == known
+
+
+def test_cache_renders_values_in_order_and_is_scoped_to_composite(tmp_path):
+    composite(
+        tmp_path,
+        "local",
+        [
+            {"uses": "astral-sh/setup-uv@v6", "id": "inner", "with": {"enable-cache": True}},
+            {"run": "echo ${{ steps.inner.outputs.cache-hit }}"},
+        ],
+    )
+    spec = action_spec("./local", failed=True, repo=tmp_path)
+    assert not spec["blockers"] and spec["repro_command"] == "echo false"
+    spec = action_spec(
+        "actions/checkout@v4",
+        before=[
+            {"run": "echo ${{ steps.future.outputs.cache-hit }}"},
+            {"id": "future", "uses": "actions/setup-python@v5"},
+            {"uses": "./local"},
+            {"run": "echo ${{ steps.inner.outputs.cache-hit }}"},
+        ],
+        repo=tmp_path,
+    )
+    assert spec["blockers"] == [
+        "unresolved expression: ${{ steps.future.outputs.cache-hit }}",
+        "unresolved expression: ${{ steps.inner.outputs.cache-hit }}",
+    ]
+
+
+@pytest.mark.parametrize(
+    "action,options", [("actions/setup-python@v5", {}), ("astral-sh/setup-uv@v6", {"enable-cache": False})]
+)
+def test_disabled_cache_has_empty_output(action, options):
+    spec = action_spec(
+        "actions/checkout@v4",
+        before=[
+            {"id": "cache", "uses": action, "with": options},
+            {"run": "echo [${{ steps.cache.outputs.cache-hit }}]"},
+        ],
+    )
+    assert not spec["blockers"] and spec["setup"][-1]["run"] == "echo []"
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        "os: [Ubuntu-Latest, windows-latest]\n        exclude: [{os: Ubuntu-Latest, py: skip}]\n        py: [skip, keep]\n        tool: [ubuntu-latest]",
+        "include: [{os: Ubuntu-Latest, tool: ubuntu-latest, py: keep}]",
+    ],
+)
+def test_planning_uses_pushed_matrix_without_changing_archive_identity(matrix):
+    text = """
+name: Checks
+jobs:
+  build:
+    name: lint ${{ matrix.os }} ${{ matrix.py }}
+    runs-on: "${{ matrix.os }}"
+    strategy:
+      matrix:
+        MATRIX
+    env: {LABEL: "${{ matrix.os }}"}
+    steps:
+      - if: matrix.os == 'ubuntu-latest'
+        uses: actions/setup-java@v4
+      - run: echo ${{ matrix.os }} ${{ matrix.tool }} ${{ env.LABEL }} ${{ github.workflow }}
+        name: Test ${{ matrix.os }}
+""".replace("MATRIX", matrix)
+    pushed, edits, _ = rewrite_runners(text, DEFAULT_RUNNER_MAP)
+    assert edits > 0
+    expected = adapter.env_spec(locate(pushed, "lint ubuntu-24.04 keep", "Test ubuntu-24.04"), None)
+    for label in ("Ubuntu-Latest", "ubuntu-24.04"):
+        location = locate(text, f"lint {label} keep", "Test Ubuntu-Latest")
+        assert location["blockers"] == [] and location["step_index"] == 1
+        spec = adapter.env_spec(location, None)
+        assert spec == expected and not spec["blockers"]
+        assert spec["repro_command"] == "echo ubuntu-24.04 ubuntu-latest ubuntu-24.04 Checks"
+        assert location["matrix"]["os"] == "Ubuntu-Latest"
+        assert locate(text, f"lint {label} keep", "Test ubuntu-24.04")["blockers"] == ["step not located"]
+
+
+@pytest.mark.parametrize("runner", ["ubuntu-latest", "${{ matrix.os || 'ubuntu-latest' }}"])
+def test_planning_keeps_axis_without_a_direct_runner_reference(runner):
+    text = """
+jobs:
+  build:
+    name: lint
+    runs-on: RUNNER
+    strategy:
+      matrix: {os: [ubuntu-latest]}
+    steps: [{name: Test, run: 'echo ${{ matrix.os }}'}]
+""".replace("RUNNER", runner)
+    spec = adapter.env_spec(locate(text, "lint (ubuntu-latest)", "Test"), None)
+    assert not spec["blockers"] and spec["repro_command"] == "echo ubuntu-latest"
+
+
+def test_planning_preserves_partial_matrix_and_unedited_yaml_cells():
+    text = """
+jobs:
+  build:
+    name: lint ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix: {os: [ubuntu-latest], py: "${{ needs.prepare.outputs.versions }}"}
+    steps: [{name: Test, run: 'echo ${{ matrix.os }} ${{ matrix.py }} ${{ github.sha }}'}]
+"""
+    spec = adapter.env_spec(locate(text, "lint ubuntu-latest", "Test"), None)
+    assert spec["repro_command"] == "echo ubuntu-24.04 ${{ matrix.py }} " + "a" * 40
+    assert spec["blockers"] == ["unresolved expression: ${{ matrix.py }}"]
+    # The outer loop does not rewrite a YAML alias value from an unrelated declaration.
+    alias = "platform: &platform ubuntu-latest\n" + text.replace("[ubuntu-latest]", "[*platform]")
+    spec = adapter.env_spec(locate(alias, "lint ubuntu-latest", "Test"), None)
+    assert spec["repro_command"].startswith("echo ubuntu-latest ")
+
+
+def test_only_the_selected_include_cell_supplies_the_planning_value():
+    text = """
+platform: &platform ubuntu-latest
+jobs:
+  build:
+    name: lint ${{ matrix.kind }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - {kind: alias, os: *platform}
+          - {kind: literal, os: ubuntu-latest}
+    steps: [{name: Test, run: 'echo ${{ matrix.os }} ${{ strategy.job-index }}'}]
+"""
+    for kind, expected in (("alias", "ubuntu-latest 0"), ("literal", "ubuntu-24.04 1")):
+        spec = adapter.env_spec(locate(text, f"lint {kind}", "Test"), None)
+        assert not spec["blockers"] and spec["repro_command"] == "echo " + expected
+
+    ambiguous = text.replace("lint ${{ matrix.kind }}", "lint")
+    spec = adapter.env_spec(locate(ambiguous, "lint", "Test"), None)
+    assert "unresolved expression: ${{ matrix.os }}" in spec["blockers"]

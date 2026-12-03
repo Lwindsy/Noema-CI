@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from ..diagnosis.logclean import clean_log
+from ..experiment.baseline_steps import read_baseline_steps
 from ..fileio import artifact_path
 from ..redact import clean_fields
 from ..repair.repair_tools import ToolLimits
@@ -132,8 +133,25 @@ def _view(work, source):
             held.rmdir()
 
 
+def plan_environment(task, text, adapter, work, *, action_pins=None, baseline_steps=None):
+    """Plan with the display name of the same archived failure that locate_failure selects."""
+    options = {"action_pins": action_pins} if action_pins else {}
+    if baseline_steps and baseline_steps["task_id"] == task.id:
+        if not task.failed_jobs:
+            location = locate_failure(task, text)
+            return adapter.env_spec(location, work, **options, baseline_steps=baseline_steps, job_name=task.job_name)
+        for failure in task.failed_jobs:
+            location = locate_failure(replace(task, failed_jobs=[failure]), text)
+            if not location["blockers"]:
+                return adapter.env_spec(
+                    location, work, **options, baseline_steps=baseline_steps, job_name=failure["job_name"]
+                )
+    return adapter.env_spec(locate_failure(task, text), work, **options)
+
+
 class LocalEnvironment:
     def __init__(self, config, clean):
+        self.action_pins = config.get("action_pins", {})
         self.inner = config["inner"]
         self.options = config["backend"]
         self.clean = clean
@@ -152,7 +170,14 @@ class LocalEnvironment:
         local = self.inner["kind"] == "local"
         if local:
             text = artifact_path(root, "workflows", task.id, ".yml").read_text(encoding="utf-8")
-            self.spec = adapter.env_spec(locate_failure(task, text), work)
+            self.spec = plan_environment(
+                task,
+                text,
+                adapter,
+                work,
+                action_pins=self.action_pins,
+                baseline_steps=read_baseline_steps(root, task.id),
+            )
         options = {k: v for k, v in self.options.items() if k != "kind"}
         if local:
             options["image"] = self.spec["image"]

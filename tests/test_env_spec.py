@@ -670,3 +670,89 @@ def test_archived_job_names_do_not_assume_replay_event():
     workflow = "jobs: {build: {name: 'Build ${{ github.event_name }}'}}"
     names = ["Build pull_request", "Build push"]
     assert job_name_candidates(names, workflow) == {name: [("build", "possible")] for name in names}
+
+
+def test_include_consensus_with_dynamic_axis():
+    def matrix(label, name, include, exclude=()):
+        strategy = {
+            "matrix": {
+                "py": "${{ needs.setup.outputs.versions }}",
+                "os": ["linux", "mac"],
+                "include": include,
+                "exclude": list(exclude),
+            }
+        }
+        job = {
+            "name": label,
+            "strategy": strategy,
+            "runs-on": "ubuntu-latest",
+            "steps": [{"name": "Test", "run": "pytest"}],
+        }
+        return locate(json.dumps({"jobs": {"build": job}}), name)["matrix"]
+
+    includes = [
+        {"family": "unix", "cmd": "check"},
+        {"os": "linux", "cmd": "lint"},
+        {"os": "win", "family": "nt", "cmd": "verify"},
+    ]
+    single = matrix("Run ${{ matrix.os }} ${{ matrix.py }}", "Run linux 3.11", includes)
+    assert single == {"os": "linux", "py": "3.11", "family": "unix", "cmd": "lint"}
+    shared = matrix("Run ${{ matrix.family }}", "Run unix", includes)
+    assert shared == {"family": "unix"}
+    for field in ("cmd", "py", "os"):
+        expr = "${{ matrix." + field + " }}"
+        assert render_value(expr, shared, {}) == expr
+    default = matrix("Run", "Run (3.11, linux)", includes)
+    assert default == {"os": "linux", "family": "unix", "cmd": "lint"}
+    added = matrix("Run ${{ matrix.cmd }}", "Run verify", includes)
+    assert added == {"cmd": "verify", "os": "win", "family": "nt"}
+    filtered = matrix("Run ${{ matrix.family }}", "Run unix", includes, [{"os": "mac"}])
+    assert filtered == {"family": "unix", "os": "linux", "cmd": "lint"}
+    for inc, exc in [
+        ([{"py": "3.11", "cmd": "check"}], []),
+        ([{"cmd": "${{ needs.a }}"}], []),
+        (includes, [{"os": "${{ vars.x }}"}]),
+        (includes, [{"py": "3.12"}]),
+    ]:
+        assert matrix("Run ${{ matrix.os }}", "Run linux", inc, exc) == {"os": "linux"}
+
+
+@pytest.mark.parametrize(
+    ("condition", "result"),
+    [
+        ("github.ref == 'refs/heads/main'", False),
+        ("'refs/tags/v1' != github.ref", True),
+        ("github.ref_name == 'NOEMA-EVAL/run/1'", None),
+        ("github.ref_name != 'noema-eval/'", True),
+        ("startsWith(github.ref, 'REFS/HEADS/')", True),
+        ("startsWith(github.ref, 'refs/tags/')", False),
+        ("startsWith(github.ref_name, 'noema-eval/task')", None),
+        ("endsWith(github.ref_name, 'main')", None),
+        ("endsWith(github.ref, '')", True),
+        ("contains(github.ref_name, 'EVAL/')", True),
+        ("contains(github.ref, 'missing')", None),
+        ("contains('main', github.ref_name)", False),
+    ],
+)
+def test_local_plan_compares_only_known_ref_prefix(condition, result):
+    steps = [{"if": condition, "run": "prepare"}, {"name": "Test", "run": "pytest"}]
+    spec = derive(json.dumps({"jobs": {"build": {"runs-on": "ubuntu-latest", "steps": steps}}}))
+    assert spec["blockers"] == (["conditional step"] if result is None else [])
+    assert [s["run"] for s in spec["setup"]] == (["prepare"] if result is True else [])
+
+
+def test_archived_job_name_has_no_replay_ref_prefix():
+    workflow = "jobs: {build: {name: \"Build ${{ startsWith(github.ref, 'refs/heads/') }}\"}}"
+    names = ["Build true", "Build false"]
+    assert job_name_candidates(names, workflow) == {name: [("build", "possible")] for name in names}
+
+
+def test_only_supplied_step_facts_are_known():
+    steps = {"cache": {"outputs": {"hit": "false", "empty": ""}, "outcome": "skipped", "conclusion": "skipped"}}
+    args = dict(matrix={}, env={}, steps=steps)
+    assert render_value("${{ steps.cache.outputs.hit }}:${{ steps.cache.outputs.empty }}", **args) == "false:"
+    assert evaluate_condition("steps.cache.outcome == 'skipped' && steps.cache.conclusion == 'skipped'", **args)
+    for expr in ("steps.other.outputs.hit", "steps.cache.outputs.unknown", "steps.cache.unsupplied"):
+        template = "${{ " + expr + " }}"
+        assert evaluate_condition(expr, **args) is None and render_value(template, **args) == template
+    assert evaluate_condition("steps.cache.outputs.hit", matrix={}, env={}) is None

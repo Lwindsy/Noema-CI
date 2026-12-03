@@ -5,8 +5,15 @@ import shlex
 from pathlib import Path
 
 from ..repro.docker import DEFAULT_IMAGE, WORKDIR
-from ..workflow.actions_expression import EXPRESSION_TOKEN, Partial
-from ..workflow.job_identity import EXPRESSION_PATTERN, REPLAY_EVENT, evaluate_condition, parse_workflow, render_value
+from ..workflow.actions_expression import EXPRESSION_TOKEN, KnownPrefix, Partial
+from ..workflow.job_identity import (
+    EXPRESSION_PATTERN,
+    REPLAY_BRANCH_PREFIX,
+    REPLAY_EVENT,
+    evaluate_condition,
+    parse_workflow,
+    render_value,
+)
 from .python_policy import tomllib
 
 _SKIP = {
@@ -278,6 +285,8 @@ def env_spec(workflow, repo):
         workspace=WORKDIR,
         event_name=REPLAY_EVENT,
         ref_type="branch",
+        ref=KnownPrefix("refs/heads/" + REPLAY_BRANCH_PREFIX),
+        ref_name=KnownPrefix(REPLAY_BRANCH_PREFIX),
         head_ref="",
         base_ref="",
         event=Partial(pull_request=None, inputs=None),

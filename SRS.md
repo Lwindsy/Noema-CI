@@ -451,6 +451,8 @@ CI 失败（workflow_run，防循环：ADR-009）
 
 本地复现环境由代码从 workflow 推出（W2 任务 20）：`setup` 是按顺序执行的安装步骤，每一步包含 `name`、`run`、`working_directory`、`env`；`repro_env` 和 `repro_working_directory` 是复现命令的环境变量和工作目录；`pypi_wayback` 在 workflow 配置了 CRB 的 PyPI 回放代理时给出日期，安装阶段由流程代码临时启动按摘要固定的代理容器；`blockers` 列出无法在本地复现的原因（例如非 Linux runner、需要服务容器或 secrets、失败步骤是没有命令的 action）。`blockers` 非空的任务跳过内循环，由真实 CI 判定（W2 第 6 项决定）。开发集 180 条中有 81 条（45%）没有阻碍。
 
+回放环境规划仅采用能由归档作业名和矩阵规则确定的值。动态轴与静态 `include` 并存时，只有所有可行组合一致的字段可用于规划。分支条件可使用评测推送分支的固定前缀；完整引用和未提供的步骤输出仍按未知处理。
+
 ### 6.2 失败档案（Dossier）
 
 ```json

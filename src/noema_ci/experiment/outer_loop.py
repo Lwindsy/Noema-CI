@@ -28,7 +28,7 @@ from ..github.github_api import (
     role_token,
 )
 from ..redact import redact_text
-from ..workflow.job_identity import DEFAULT_RUNNER_MAP, REPLAY_EVENT
+from ..workflow.job_identity import DEFAULT_RUNNER_MAP, REPLAY_BRANCH_PREFIX, REPLAY_EVENT
 
 _ON = re.compile(r"""^(?:on|'on'|"on")[ \t]*:(?=[ \t\r\n#]|$)""")
 _USES = re.compile(r"""^\s*(?:-\s+)?(?:uses|'uses'|"uses")\s*:\s*(?:"([^"]+)"|'([^']+)'|([^#]+?))\s*(?:#.*)?$""")
@@ -931,7 +931,7 @@ def run_outer_loop(
     """
     if repository(eval_repo).split("/")[0].casefold() != component(org).casefold():
         raise ValueError("Target is outside the evaluation organisation")
-    branch = f"noema-eval/{component(task.id)}/{component(run_id)}"
+    branch = f"{REPLAY_BRANCH_PREFIX}{component(task.id)}/{component(run_id)}"
     validate_polling(interval, timeout, first_wait, detach_after)
     token = role_token(token_env, forbidden=ADMIN_ENV) if token is None else token
     if not token:

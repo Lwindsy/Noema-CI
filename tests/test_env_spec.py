@@ -8,9 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 from noema_ci.adapters import get_adapter
-from noema_ci.experiment.outer_loop import rewrite_trigger
+from noema_ci.experiment.outer_loop import rewrite_runners, rewrite_trigger
 from noema_ci.repro.docker import DEFAULT_IMAGE
 from noema_ci.workflow.job_identity import (
+    DEFAULT_RUNNER_MAP,
     REPLAY_EVENT,
     evaluate_condition,
     job_name_candidates,
@@ -991,3 +992,97 @@ def test_disabled_cache_has_empty_output(action, options):
         ],
     )
     assert not spec["blockers"] and spec["setup"][-1]["run"] == "echo []"
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        "os: [Ubuntu-Latest, windows-latest]\n        exclude: [{os: Ubuntu-Latest, py: skip}]\n        py: [skip, keep]\n        tool: [ubuntu-latest]",
+        "include: [{os: Ubuntu-Latest, tool: ubuntu-latest, py: keep}]",
+    ],
+)
+def test_planning_uses_pushed_matrix_without_changing_archive_identity(matrix):
+    text = """
+name: Checks
+jobs:
+  build:
+    name: lint ${{ matrix.os }} ${{ matrix.py }}
+    runs-on: "${{ matrix.os }}"
+    strategy:
+      matrix:
+        MATRIX
+    env: {LABEL: "${{ matrix.os }}"}
+    steps:
+      - if: matrix.os == 'ubuntu-latest'
+        uses: actions/setup-java@v4
+      - run: echo ${{ matrix.os }} ${{ matrix.tool }} ${{ env.LABEL }} ${{ github.workflow }}
+        name: Test ${{ matrix.os }}
+""".replace("MATRIX", matrix)
+    pushed, edits, _ = rewrite_runners(text, DEFAULT_RUNNER_MAP)
+    assert edits > 0
+    expected = adapter.env_spec(locate(pushed, "lint ubuntu-24.04 keep", "Test ubuntu-24.04"), None)
+    for label in ("Ubuntu-Latest", "ubuntu-24.04"):
+        location = locate(text, f"lint {label} keep", "Test Ubuntu-Latest")
+        assert location["blockers"] == [] and location["step_index"] == 1
+        spec = adapter.env_spec(location, None)
+        assert spec == expected and not spec["blockers"]
+        assert spec["repro_command"] == "echo ubuntu-24.04 ubuntu-latest ubuntu-24.04 Checks"
+        assert location["matrix"]["os"] == "Ubuntu-Latest"
+        assert locate(text, f"lint {label} keep", "Test ubuntu-24.04")["blockers"] == ["step not located"]
+
+
+@pytest.mark.parametrize("runner", ["ubuntu-latest", "${{ matrix.os || 'ubuntu-latest' }}"])
+def test_planning_keeps_axis_without_a_direct_runner_reference(runner):
+    text = """
+jobs:
+  build:
+    name: lint
+    runs-on: RUNNER
+    strategy:
+      matrix: {os: [ubuntu-latest]}
+    steps: [{name: Test, run: 'echo ${{ matrix.os }}'}]
+""".replace("RUNNER", runner)
+    spec = adapter.env_spec(locate(text, "lint (ubuntu-latest)", "Test"), None)
+    assert not spec["blockers"] and spec["repro_command"] == "echo ubuntu-latest"
+
+
+def test_planning_preserves_partial_matrix_and_unedited_yaml_cells():
+    text = """
+jobs:
+  build:
+    name: lint ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix: {os: [ubuntu-latest], py: "${{ needs.prepare.outputs.versions }}"}
+    steps: [{name: Test, run: 'echo ${{ matrix.os }} ${{ matrix.py }} ${{ github.sha }}'}]
+"""
+    spec = adapter.env_spec(locate(text, "lint ubuntu-latest", "Test"), None)
+    assert spec["repro_command"] == "echo ubuntu-24.04 ${{ matrix.py }} " + "a" * 40
+    assert spec["blockers"] == ["unresolved expression: ${{ matrix.py }}"]
+    # The outer loop does not rewrite a YAML alias value from an unrelated declaration.
+    alias = "platform: &platform ubuntu-latest\n" + text.replace("[ubuntu-latest]", "[*platform]")
+    spec = adapter.env_spec(locate(alias, "lint ubuntu-latest", "Test"), None)
+    assert spec["repro_command"].startswith("echo ubuntu-latest ")
+
+
+def test_only_the_selected_include_cell_supplies_the_planning_value():
+    text = """
+platform: &platform ubuntu-latest
+jobs:
+  build:
+    name: lint ${{ matrix.kind }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - {kind: alias, os: *platform}
+          - {kind: literal, os: ubuntu-latest}
+    steps: [{name: Test, run: 'echo ${{ matrix.os }} ${{ strategy.job-index }}'}]
+"""
+    for kind, expected in (("alias", "ubuntu-latest 0"), ("literal", "ubuntu-24.04 1")):
+        spec = adapter.env_spec(locate(text, f"lint {kind}", "Test"), None)
+        assert not spec["blockers"] and spec["repro_command"] == "echo " + expected
+
+    ambiguous = text.replace("lint ${{ matrix.kind }}", "lint")
+    spec = adapter.env_spec(locate(ambiguous, "lint", "Test"), None)
+    assert "unresolved expression: ${{ matrix.os }}" in spec["blockers"]

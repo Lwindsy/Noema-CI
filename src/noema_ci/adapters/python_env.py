@@ -2,9 +2,11 @@
 
 import re
 import shlex
+from copy import copy
 from itertools import product
 from pathlib import Path
 
+from ..experiment.outer_loop import rewrite_runners
 from ..repro.docker import DEFAULT_IMAGE, WORKDIR
 from ..workflow.actions_expression import EXPRESSION_TOKEN, KnownPrefix, Partial
 from ..workflow.job_identity import (
@@ -373,6 +375,43 @@ def _aligned_steps(baseline, job_name, steps, end, matrix, env):
     return [row["conclusion"] for row in rows]
 
 
+def _planning_matrix(job, matrix):
+    """Project the located row onto the literal matrix cells changed in the pushed workflow."""
+    original = job.get("strategy", {}).get("matrix")
+    source = getattr(matrix, "workflow_text", None)
+    if not matrix or not isinstance(original, dict) or not source:
+        return matrix
+    pushed, edits, _ = rewrite_runners(source, DEFAULT_RUNNER_MAP)
+    if not edits:
+        return matrix
+    rewritten = parse_workflow(pushed, preserve_versions=True)["jobs"][matrix.github["job"]]["strategy"]["matrix"]
+    if original == rewritten:
+        return matrix
+    result = copy(matrix)
+    for key in matrix:
+        # The locator retains the selected YAML cell from its axis or include row. A value inferred
+        # only from a display name has no literal cell for rewrite_runners to replace.
+        axis = original.get(key)
+        cells = list(zip(axis, rewritten[key], strict=True)) if isinstance(axis, list) else []
+        if isinstance(original.get("include"), list):
+            cells.extend(
+                (old[key], new[key])
+                for old, new in zip(original["include"], rewritten["include"], strict=True)
+                if isinstance(old, dict) and key in old
+            )
+        if getattr(matrix, "partial", False):
+            # Equal archived values can cease to agree after rewriting (e.g. an alias and a literal).
+            possible = [new for old, new in cells if old == matrix[key]]
+            if possible and any(value != possible[0] for value in possible):
+                del result[key]
+                continue
+        for old, new in cells:
+            if old is matrix[key] and old != new:
+                result[key] = new
+                break
+    return result
+
+
 def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=None):
     """Describe the archived steps through the failure without executing them."""
     blockers = list(workflow["blockers"])
@@ -389,7 +428,8 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
     )
     if blockers:
         return spec
-    job, matrix = workflow["job"], workflow["matrix"]
+    job = workflow["job"]
+    matrix = _planning_matrix(job, workflow["matrix"])
     root, end = workflow["workflow"], workflow["step_index"]
 
     # Replay pushes a branch. Keep unobserved push payload fields unknown.

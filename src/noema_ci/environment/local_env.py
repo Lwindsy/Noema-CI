@@ -301,6 +301,8 @@ class LocalEnvironment:
         )
 
     def agent_command(self, script):
+        if not self.spec:
+            return script
         # Choose the interpreter before running the script so a nonzero exit never retries it.
         command = (
             "if [ -x /bin/bash ]; then set -- /bin/bash +e +o pipefail; else set -- /bin/sh; fi\n"

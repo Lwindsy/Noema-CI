@@ -447,7 +447,7 @@ def test_docker_cleanup_failure_keeps_verdict_and_does_not_forward_credentials(t
         assert kw["gates"]["inner"](None, None, None) == dict(status="skipped", reason=cfg["inner"]["reason"])
         tools = session.tools
         assert json.loads(tools.execute("run_command", {"cmd": "pwd"}))["output"] == "[REDACTED]"
-        assert docker.return_value.run.call_args.args[1].endswith('exec "$@" -c pwd')
+        assert docker.return_value.run.call_args.args[1] == "pwd"
         tests = json.loads(tools.execute("run_tests", {"selection": ["test_a.py"]}))
         assert tests["failed"] == ["test_a.py::test_a"] and key not in json.dumps(tests)
         assert docker.return_value.run.call_args.kwargs == {"network": False}

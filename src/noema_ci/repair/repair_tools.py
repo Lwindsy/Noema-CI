@@ -2,6 +2,7 @@
 
 import codecs
 import errno
+import io
 import json
 import math
 import os
@@ -18,6 +19,11 @@ from time import monotonic
 from uuid import uuid4
 
 from agents.tools import ToolDef, find_actual_string, generate_diff
+
+from ..environment.workspace import run_git
+
+SHRINK_MIN_LINES = 10
+SHRINK_MIN_FRACTION = 0.30
 
 
 @dataclass(frozen=True)
@@ -54,7 +60,7 @@ def _tool(name, description, properties, required):
 
 
 _FILE = _arg("string", "File path relative to the repair workspace.")
-_DIR = _arg("string", "Workspace-relative directory to inspect. Defaults to the workspace root.")
+_DIR = _arg("string", "Workspace-relative file or directory to inspect. An empty path or . means the workspace root.")
 _DEFS = [
     _tool(
         "read_file",
@@ -100,6 +106,12 @@ _DEFS = [
         ["file_path", "old_string", "new_string"],
     ),
     _tool(
+        "restore_file",
+        "Restore a regular file from the task baseline, or remove a file added since then. Read existing files first.",
+        dict(file_path=_FILE),
+        ["file_path"],
+    ),
+    _tool(
         "run_command",
         "Run a command through the reproduction container backend. Use it for reproduction and diagnostics. Timeout and returned output are bounded.",
         dict(
@@ -124,7 +136,7 @@ _DEFS = [
     ),
     _tool(
         "record_hypothesis",
-        "Record a hypothesis before modifying files. To replace the active hypothesis, supply the evidence that refutes it. Invalid or unbounded scopes are rejected.",
+        "Record a hypothesis before modifying files. Continue working under the active hypothesis without registering it again. Replace it only with refuting evidence; each replacement uses one allowance. Invalid or unbounded scopes are rejected.",
         dict(
             hypothesis=_arg("string", "The suspected root cause of the CI failure."),
             evidence=_arg("array", "Observations supporting that cause.", items={"type": "string"}),
@@ -143,7 +155,7 @@ _DEFS = [
     ),
     _tool(
         "finish",
-        "End this repair. Submit requires an active hypothesis. The flow then checks the repair and rejects workflow edits, deleted tests and added skips. Give up when the evidence or remaining budget cannot support a repair. Further tool calls are refused.",
+        "End this repair. Submit requires an active hypothesis. The flow then checks the repair and rejects workflow edits, deleted tests and added skips. Submit a change supported by logs or code even if local verification is unavailable; name the missing check in the summary for outer CI. Give up only when there is no evidence-backed change. Further tool calls are refused.",
         dict(
             outcome=_arg("string", "Submit for checks or give up with a report.", enum=["submit", "give_up"]),
             summary=_arg(
@@ -230,6 +242,8 @@ class RepairTools:
         backend,
         env,
         *,
+        base=None,
+        hypothesis_limit=None,
         test_runner=None,
         command_wrapper=None,
         clean_output=None,
@@ -242,6 +256,10 @@ class RepairTools:
         if not self.workspace.is_dir():
             raise ValueError("Expected a workspace directory")
         self.state, self.backend, self.env = state, backend, env
+        self.base, self.hypothesis_limit = base, hypothesis_limit
+        if self.base is None and (self.workspace / ".git").exists():
+            head = run_git(self.workspace, "rev-parse", "--verify", "HEAD", ok=(0, 128), offline=True)
+            self.base = head.stdout.strip() if head.returncode == 0 else None
         self.test_runner, self.skill_lookup = test_runner, skill_lookup
         self.command_wrapper = command_wrapper
         self.skills_injected = frozenset(skills_injected or ())
@@ -296,7 +314,7 @@ class RepairTools:
             if self.finished is not None:
                 raise ValueError("Repair already finished")
             _validate(input, self._schemas[name]["input_schema"], validate_values=name != "record_hypothesis")
-            if name in ("write_file", "edit_file") and not self._has_active_hypothesis():
+            if name in ("write_file", "edit_file", "restore_file") and not self._has_active_hypothesis():
                 raise ValueError("Call record_hypothesis to establish an active hypothesis before modifying files")
             value = getattr(self, "_" + name)(**input)
             result = value if isinstance(value, str) else _json(value)
@@ -473,6 +491,9 @@ class RepairTools:
             raise _ScanExpired
 
     def _entries(self, base, recursive, deadline):
+        if base.is_file():
+            yield base, base, False
+            return
         if not base.is_dir():
             raise ValueError("Expected a directory")
 
@@ -506,7 +527,7 @@ class RepairTools:
 
     def _list_files(self, path=".", pattern=None):
         deadline = self._clock() + self.limits.max_list_seconds
-        base = self._path(path)
+        base = self._path(path or ".")
         parts = None
         if pattern is not None:
             parts = tuple(p for p in self._parts(pattern, pattern=True) if p not in ("", "."))
@@ -515,7 +536,9 @@ class RepairTools:
         entries = []
         try:
             for entry, _, directory in self._entries(base, parts is not None, deadline):
-                if parts is not None and (directory or not _glob(entry.relative_to(base).parts, parts)):
+                if parts is not None and (
+                    directory or not _glob((entry.name,) if entry == base else entry.relative_to(base).parts, parts)
+                ):
                     continue
                 if len(entries) == self.limits.max_list_entries:
                     return dict(entries=entries, truncated=True)
@@ -547,7 +570,7 @@ class RepairTools:
 
     def _search(self, text, path=".", include="*", ignore_case=False):
         deadline = self._clock() + self.limits.max_search_seconds
-        base = self._path(path)
+        base = self._path(path or ".")
         needle = text.casefold() if ignore_case else text
         matches = []
         try:
@@ -590,11 +613,21 @@ class RepairTools:
             raise ValueError("File was modified externally; use read_file again")
         return info
 
-    def _store(self, path, data, *, create):
-        if len(data) > self.limits.max_write_bytes:
+    def _store(self, path, data, *, create, baseline_blob=None):
+        if baseline_blob is None and len(data) > self.limits.max_write_bytes:
             raise ValueError("File exceeds the write byte limit")
         with self._parent(path, create=create) as (parent, name):
             info = self._writable(path, parent, name)
+            if info is not None and baseline_blob is None:
+                new_lines = sum(bool(line.strip()) for line in data.decode().splitlines())
+                with self._open(path) as stream:
+                    old_lines = sum(
+                        bool(line.strip()) for line in io.TextIOWrapper(stream, encoding="utf-8", errors="replace")
+                    )
+                if not new_lines or (old_lines >= SHRINK_MIN_LINES and new_lines < old_lines * SHRINK_MIN_FRACTION):
+                    raise ValueError(
+                        "Refusing an empty or severely shortened replacement. Use edit_file for a local change or restore_file to recover the baseline."
+                    )
             if info is None and not create:
                 raise ValueError("File no longer exists")
             tmp_name = f".noema-edit-{uuid4().hex}.tmp"
@@ -602,9 +635,14 @@ class RepairTools:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666, dir_fd=parent)
             try:
                 with os.fdopen(fd, "wb") as stream:
-                    stream.write(data)
-                    if info is not None and os.name == "posix":
-                        os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode))
+                    if baseline_blob is None:
+                        stream.write(data)
+                        mode = stat.S_IMODE(info.st_mode) if info is not None else None
+                    else:
+                        oid, mode = baseline_blob
+                        run_git(self.workspace, "cat-file", "blob", oid, offline=True, binary=True, stdout=stream)
+                    if os.name == "posix" and mode is not None:
+                        os.fchmod(stream.fileno(), mode)
                 if self._writable(path, parent, name) is None:
                     if info is not None:
                         raise ValueError("File disappeared; use read_file again")
@@ -653,6 +691,28 @@ class RepairTools:
         self._store(path, content.replace(actual, new_string, 1).encode(), create=False)
         return generate_diff(content, actual, new_string)
 
+    def _restore_file(self, file_path):
+        path = self._path(file_path, write=True)
+        if self.base is None:
+            raise ValueError("The task baseline is unavailable")
+        if path != Path(os.path.abspath(self.workspace.joinpath(*self._parts(file_path)))):
+            raise ValueError("Restore a regular file directly, without a symlink")
+        relative = path.relative_to(self.workspace).as_posix()
+        entry = run_git(
+            self.workspace, "--literal-pathspecs", "ls-tree", "-z", self.base, "--", relative, offline=True, binary=True
+        ).stdout
+        if entry:
+            mode, kind, oid = entry.partition(b"\t")[0].split()
+            if kind != b"blob" or mode not in (b"100644", b"100755"):
+                raise ValueError("Expected a regular baseline file")
+            self._store(path, None, create=True, baseline_blob=(oid.decode("ascii"), int(mode, 8) & 0o777))
+        elif path.exists():
+            with self._parent(path) as (parent, name):
+                if self._writable(path, parent, name) is not None:
+                    os.unlink(name, dir_fd=parent)
+            self._reads.pop(path, None)
+        return dict(file=file_path, status="restored" if entry else "absent as in baseline")
+
     def _run_command(self, cmd, timeout=None):
         if not cmd.strip():
             raise ValueError("cmd must not be blank")
@@ -674,7 +734,7 @@ class RepairTools:
         return self.skill_lookup(query)
 
     def _record_hypothesis(self, **kwargs):
-        return self.state.record_hypothesis(**kwargs)
+        return self.state.record_hypothesis(**kwargs, replacement_limit=self.hypothesis_limit)
 
     def _has_active_hypothesis(self):
         return any(h["status"] == "active" for h in self.state.hypotheses)

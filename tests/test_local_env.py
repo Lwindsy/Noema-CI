@@ -391,7 +391,14 @@ def test_incomplete_related_tests_compare_baseline(trial, candidate, original, e
         assert verdict["status"] == expected and KEY not in json.dumps(verdict)
         assert len(verdict["reason"]) <= 4000 and f"candidate exit {candidate[0]}" in verdict["reason"]
         rows = verdict["test_results"]["results"]
-        assert verdict["test_results"]["reproduction"] == dict(command="reproduce-probe", exit_code=0)
+        assert verdict["test_results"]["reproduction"] == dict(
+            command="reproduce-probe",
+            exit_code=0,
+            baseline_exit_codes=[1, 1],
+            target_disappeared=True,
+            preexisting_count=0,
+            workspace_changed=False,
+        )
         assert verdict["test_results"]["files"] == ["test_app.py"]
         assert [r["exit_code"] for r in rows] == [candidate[0], original[0]]
         assert ("excluded" if expected == "pass" else "could not complete") in verdict["reason"]
@@ -410,6 +417,48 @@ def test_unavailable_container_is_an_infrastructure_error(trial):
     assert verdict["status"] == "error" and "Container stopped" in verdict["reason"]
 
 
+@pytest.mark.parametrize(
+    "output,code,reason",
+    [
+        ("app.py:8:1: F841 local variable assigned but never used", 1, None),
+        (LINT, 1, "Target diagnostics still present"),
+        ("app.py:9:1: E501 line too long", 1, "New diagnostics"),
+        ("process exited", 1, "Cannot compare"),
+        ("app.py:8:1: F841 local variable assigned but never used", 124, "Cannot compare"),
+    ],
+)
+def test_candidate_compares_full_baseline_and_reports_formatter_changes(trial, output, code, reason):
+    env, backend, _, work, base, prepare = trial
+    old_error = "app.py:8:1: F841 local variable assigned but never used"
+    backend.diagnostics = iter([LINT, LINT + "\n" + old_error])
+    prepare(LINT)
+    env.adapter.related_tests.return_value = ["test_app.py"]
+    path = work / "app.py"
+    path.write_text("candidate")
+
+    def execute(container, cmd, timeout, *, network=False):
+        if "reproduce-probe" in cmd:
+            path.write_text("formatter rewrote this")
+            return code, output
+        return 0, "1 passed"
+
+    backend.run = Mock(side_effect=execute)
+    verdict = env.gate(work, base, None)
+    assert path.read_text() == "candidate"
+    if reason:
+        assert verdict["status"] == "fail" and reason in verdict["reason"] and backend.run.call_count == 1
+    else:
+        assert verdict["status"] == "pass" and backend.run.call_count == 2
+        assert verdict["test_results"]["reproduction"] == dict(
+            command="reproduce-probe",
+            exit_code=1,
+            baseline_exit_codes=[1, 1],
+            target_disappeared=True,
+            preexisting_count=1,
+            workspace_changed=True,
+        )
+
+
 def test_incomplete_new_test_has_no_baseline_run(trial):
     env, backend, _, work, base, prepare = trial
     prepare()
@@ -417,6 +466,20 @@ def test_incomplete_new_test_has_no_baseline_run(trial):
     backend.run = Mock(side_effect=[(0, ""), MISSING_PYTEST, (0, "")])
     verdict = env.gate(work, base, None)
     assert verdict["status"] == "pass" and verdict["test_results"]["results"][1]["exit_code"] is None
+
+
+@pytest.mark.parametrize("exit_code,expected", [(0, "pass"), (1, "fail")])
+def test_gate_without_comparable_target_uses_exit_code(trial, exit_code, expected):
+    env, backend, _, work, base, prepare = trial
+    prepare()
+    env.target_signatures.clear()
+    backend.run = Mock(return_value=(exit_code, LINT))
+    result = env.gate(work, base, None)
+    assert result["status"] == expected
+    if exit_code:
+        assert "Cannot compare" in result["reason"]
+    else:
+        assert result["test_results"]["reproduction"]["target_disappeared"] is None
 
 
 def test_dependency_change_and_failed_reproduction(trial):

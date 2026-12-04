@@ -70,10 +70,15 @@ def test_hypothesis_history_and_copies(state, tmp_path):
     evidence.clear()
     state.hypotheses[0]["evidence"].clear()
     assert state.hypotheses[0]["evidence"] == ["original"]
+    before = state.to_dict()
+    for reason in (None, "Redundant evidence"):
+        duplicate = hypothesis(state, hypothesis="  A CHANGED\ninterface  caused the FAILURE ", refuted_by=reason)
+        assert duplicate["id"] == 1 and "already active" in duplicate["message"]
+        assert state.to_dict() == before and fs.FixState.load(tmp_path / "state") == state
     for reason in (None, "", " ", 3):
         with pytest.raises(ValueError, match="refuted_by"):
-            hypothesis(state, refuted_by=reason)
-    second = hypothesis(state, refuted_by="The original interface is present")
+            hypothesis(state, hypothesis="A missing dependency", refuted_by=reason)
+    second = hypothesis(state, hypothesis="A missing dependency", refuted_by="The original interface is present")
     assert second["id"] == 2 and second["supersedes"] == 1
     old, active = state.hypotheses
     assert old["status"] == "refuted" and old["refuted_by"] == "The original interface is present"
@@ -204,8 +209,8 @@ def test_budget_limits_and_order(state):
     budget = fs.Budget(dict(unlimited, hypotheses=1))
     hypothesis(state)
     assert budget.exhausted(state.budget_used) is None
-    hypothesis(state, refuted_by="first observation")
-    hypothesis(state, refuted_by="second observation")
+    hypothesis(state, hypothesis="Second cause", refuted_by="first observation")
+    hypothesis(state, hypothesis="Third cause", refuted_by="second observation")
     assert state.budget_used["hypotheses"] == 2 and budget.exhausted(state.budget_used) == "hypotheses"
 
 

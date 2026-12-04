@@ -322,12 +322,30 @@ class FixState:
         with self._edit():
             pass
 
-    def record_hypothesis(self, hypothesis, evidence, verification, expected_scope, refuted_by=None):
+    def record_hypothesis(
+        self, hypothesis, evidence, verification, expected_scope, refuted_by=None, *, replacement_limit=None
+    ):
         _hypothesis_fields(hypothesis, evidence, verification, expected_scope)
         with self._edit() as data:
             records = data["hypotheses"]
             link = None
             if records and records[-1]["status"] == "active":
+                active = records[-1]
+                if active["hypothesis"].casefold().split() == hypothesis.casefold().split():
+                    return deepcopy(active) | {
+                        "message": "This hypothesis is already active. Continue working under it."
+                    }
+                if not isinstance(refuted_by, str) or not refuted_by.strip():
+                    remaining = (
+                        "unlimited"
+                        if replacement_limit is None
+                        else max(0, replacement_limit - data["budget_used"]["hypotheses"])
+                    )
+                    raise ValueError(
+                        f"Hypothesis {active['id']} is active. Continue under it without recording it again. "
+                        f"Only replace it when evidence refutes it; supply that evidence in refuted_by. "
+                        f"A replacement costs one allowance. Remaining replacements: {remaining}."
+                    )
                 _text(refuted_by, "refuted_by")
                 records[-1].update(status="refuted", refuted_by=refuted_by)
                 link = records[-1]["id"]

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..experiment.outer_loop import rewrite_runners
 from ..repro.docker import DEFAULT_IMAGE, WORKDIR
-from ..workflow.actions_expression import EXPRESSION_TOKEN, KnownPrefix, Partial
+from ..workflow.actions_expression import EXPRESSION_TOKEN, UNKNOWN, KnownPrefix, Partial
 from ..workflow.job_identity import (
     DEFAULT_RUNNER_MAP,
     EXPRESSION_PATTERN,
@@ -35,6 +35,18 @@ _UV_CACHE = set(
                    prune-cache cache-python ignore-nothing-to-cache""".split()
 )
 _PIP = "python -m pip install "
+_LOCAL_BRANCH = REPLAY_BRANCH_PREFIX + "local-replay"
+_OUTPUT_PATH = r"steps\.([a-z_][\w-]*)\.outputs\.([a-z_][\w-]*)"
+_OUTPUT_EXPR = r"\$\{\{\s*" + _OUTPUT_PATH + r"\s*\}\}"
+# A complete data argument to the first simple command. Other shell contexts remain unresolved.
+_OUTPUT_ARG = re.compile(
+    r"""\A(\s*[\w./-]+(?:[ \t]+(?:[\w./%-]+|'[^'\n]*'))*[ \t]+)"(""" + _OUTPUT_EXPR + r""")"(?=\s|$|[|;&])""",
+    re.I,
+)
+
+
+class _MappedRef(str):
+    """A rendered field containing a local substitute for an unobserved push ref."""
 
 
 def _inside(repo, relative):
@@ -484,7 +496,7 @@ def _planning_matrix(job, matrix):
     return result
 
 
-def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=None):
+def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=None, local_replay=False):
     """Describe the archived steps through the failure without executing them."""
     blockers = list(workflow["blockers"])
     spec = dict(
@@ -515,6 +527,30 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
         base_ref="",
         event=Partial(pull_request=None, inputs=None),
     )
+    producers = {}
+    output_env = {}
+    named_outputs = {}
+
+    def bind_output(step_id, key):
+        source = producers.get(step_id.casefold())
+        if source is None:
+            return None
+        source["output_id"] = step_id.casefold()
+        address = (step_id.casefold(), key.casefold())
+        if address not in output_env:
+            name = f"NOEMA_REPLAY_OUTPUT_{len(output_env)}"
+            while name in str(root) or name in output_env.values():
+                name += "_"
+            output_env[address] = name
+        return output_env[address]
+
+    def symbolic_env(env):
+        if not spec.get("local_branch"):
+            return env
+        mapped = {_LOCAL_BRANCH: github["ref_name"], "refs/heads/" + _LOCAL_BRANCH: github["ref"]}
+        return {
+            key: mapped.get(value, UNKNOWN) if isinstance(value, _MappedRef) else value for key, value in env.items()
+        }
 
     def private_secrets(expression):
         tokens = EXPRESSION_TOKEN.findall(expression)
@@ -543,8 +579,24 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
         if isinstance(value, list):
             return [resolve(v, env, bindings=bindings, cache=cache) for v in value]
 
+        mapped = False
+
+        def render_ref(value):
+            nonlocal mapped
+            mapped = True
+            spec["local_branch"] = _LOCAL_BRANCH
+            return value.prefix + _LOCAL_BRANCH.removeprefix(REPLAY_BRANCH_PREFIX)
+
         def render(part, steps=None):
-            return render_value(part, matrix, env, runner_os="Linux", **step_context(bindings), steps=steps)
+            return render_value(
+                part,
+                matrix,
+                symbolic_env(env),
+                runner_os="Linux",
+                **step_context(bindings),
+                steps=steps,
+                render_prefix=render_ref if local_replay else None,
+            )
 
         if cache and isinstance(value, str):
 
@@ -561,7 +613,7 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
                 blockers.extend(f"secret: {s}" for s in secrets)
             elif not version:
                 blockers.append(f"unresolved expression: {expression}")
-        return text
+        return _MappedRef(text) if mapped else text
 
     if "container" in job:
         blockers.append("job container")
@@ -592,7 +644,7 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
                 expression,
                 cache,
                 lambda states: evaluate_condition(
-                    expression, matrix=matrix, env=scope, **step_context(bindings), steps=states
+                    expression, matrix=matrix, env=symbolic_env(scope), **step_context(bindings), steps=states
                 ),
                 None,
             )
@@ -626,7 +678,18 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
         if not observed_failure and action in _SKIP:
             _record_miss(cache, step, action)
             return
-        scoped = inherited | resolve(step_env, scope, bindings=bindings, cache=cache)
+        dynamic = {}
+        if local_replay and observed_failure and bindings is None and "run" in step:
+            for name, value in step_env.items():
+                match = re.fullmatch(_OUTPUT_EXPR, str(value).strip(), re.I)
+                if match and bind_output(match[1], match[2]):
+                    named_outputs[name] = [match[1].casefold(), match[2].casefold()]
+                    dynamic[name] = value
+        scoped = (
+            inherited
+            | resolve({k: v for k, v in step_env.items() if k not in dynamic}, scope, bindings=bindings, cache=cache)
+            | dynamic
+        )
         overrides = exports | scoped
         scope = env | overrides
         if uses.startswith("./"):
@@ -726,7 +789,22 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
         run_defaults = defaults if bindings is None else {}
         shell = field(step.get("shell", run_defaults.get("shell", "")))
         try:
-            script = field(step["run"])
+            script = step["run"]
+            if local_replay and failed and bindings is None and isinstance(script, str):
+                match = _OUTPUT_ARG.match(script)
+                if match and (variable := bind_output(match[3], match[4])):
+                    script = match[1] + '"${' + variable + '}"' + script[match.end() :]
+                predicate = str(step.get("if", "")).strip()
+                if EXPRESSION_PATTERN.fullmatch(predicate):
+                    predicate = predicate[3:-2].strip()
+                guard = re.fullmatch(_OUTPUT_PATH + r"\s*(!=|==)\s*''", predicate, re.I)
+                if guard and (variable := bind_output(guard[1], guard[2])):
+                    spec["output_condition"] = [variable, guard[3]]
+                elif re.search(_OUTPUT_PATH, predicate, re.I) and (
+                    output_env or (guard and guard[1].casefold() not in cache)
+                ):
+                    blockers.append("unsupported local output condition: " + predicate)
+            script = field(script)
             command = _shell_command(shell, script)
         except ValueError as exc:
             blockers.append(str(exc))
@@ -737,6 +815,9 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
             spec.update(repro_command=command, repro_env=overrides, repro_working_directory=directory)
             if shell:
                 spec["repro_shell"] = shell
+            # Optional pre-installs cannot use a step environment that is still awaiting its outputs.
+            if named_outputs:
+                return
             if prefix := _pip_prefix(script):
                 setup(_shell_command(shell, prefix), directory, best_effort=True, shell=shell)
             for install in _direct_hook_installs(script):
@@ -752,6 +833,8 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
                 spec["notes"].append(f"Added best-effort hook preparation: {install}")
         else:
             setup(command, directory, **({"shell": shell} if shell == "sh" else {}))
+            if local_replay and bindings is None and step.get("id"):
+                producers[step["id"].casefold()] = spec["setup"][-1]
 
     job_cache = {}
     prepared = 0
@@ -769,7 +852,7 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
             prepared = len(spec["setup"])
     if observed is not None:
         # Without a status function GitHub also requires success() after a failed step.
-        context = dict(matrix=matrix, env=env | exports, **step_context(None))
+        context = dict(matrix=matrix, env=symbolic_env(env | exports), **step_context(None))
         continued = evaluate_condition(job["steps"][end].get("continue-on-error", False), **context)
         for i in range(end + 1, len(observed)):
             expr = job["steps"][i].get("if", True)
@@ -792,7 +875,7 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
                 if ignored is not True:
                     continued = ignored
         if contradiction is not None:
-            fallback = env_spec(workflow, repo, action_pins=action_pins)
+            fallback = env_spec(workflow, repo, action_pins=action_pins, local_replay=local_replay)
             fallback["notes"].append(
                 f"Discarded baseline observations: condition contradicts step {contradiction + 1}."
             )
@@ -802,10 +885,26 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
     else:
         spec["notes"].append(f"No unique exact setup-python version; using {DEFAULT_IMAGE}.")
     spec["blockers"] = list(dict.fromkeys(blockers))
-    if (
-        blockers
-        and prepared
-        and all(b == "conditional step" or b.startswith("unresolved expression:") for b in blockers)
-    ):
+    if output_env:
+        spec["output_env"] = {name: list(address) for address, name in output_env.items()} | named_outputs
+    partial_setup = prepared and all(
+        b == "conditional step" or b.startswith("unresolved expression:") for b in blockers
+    )
+    if spec.get("local_branch") and (not blockers or partial_setup):
+        # Expose only the failed revision through a container-local origin.
+        command = (
+            "remote=$(mktemp -d) && git clone --quiet --bare --no-local --no-tags --single-branch --depth=1 "
+            f'. "$remote" && git -C "$remote" branch -m {_LOCAL_BRANCH} '
+            f'&& git branch {_LOCAL_BRANCH} HEAD && git remote add origin "$remote"'
+        )
+        spec["setup"].insert(
+            0,
+            dict(
+                name="Map local replay branch", run=command, working_directory=None, env={"GIT_ALLOW_PROTOCOL": "file"}
+            ),
+        )
+        spec["notes"].append(f"Mapped the push ref to local origin branch {_LOCAL_BRANCH} at the failed checkout.")
+        prepared += 1
+    if blockers and partial_setup:
         spec["setup_before_blocker"] = prepared
     return spec

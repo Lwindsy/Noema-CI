@@ -277,14 +277,17 @@ class LocalEnvironment:
         self.snapshot = TemporaryDirectory(dir=work.parent)
         self.base_view = Path(self.snapshot.name) / "base"
         shutil.copytree(work, self.base_view, symlinks=True)
-        signatures = _diagnostic_keys(dossier["errors"])
+        self.target_signatures = _diagnostic_keys(dossier["errors"])
+        self.baseline_signatures = set()
         runs = self.record["reproduction"]
         for _ in range(2):
             with _view(work, self.base_view):
-                runs.append(self._observe(self._repro_command(), network=False, signatures=signatures))
+                observation = self._observe(self._repro_command(), network=False, signatures=self.target_signatures)
+                self.baseline_signatures.update(observation.pop("diagnostic_keys"))
+                runs.append(observation)
         reproduced = all(r["signature_matched"] and r["exit_code"] not in (None, 0, TIMEOUT_EXIT) for r in runs)
         self.record["status"] = "reproduced" if reproduced else "not_reproduced"
-        if not signatures:
+        if not self.target_signatures:
             self.record["notes"].append(NO_DOSSIER_SIGNATURE)
         elif not all(r["signature_matched"] for r in runs):
             self.record["notes"].append("At least one local run did not match a dossier error signature.")
@@ -359,7 +362,8 @@ class LocalEnvironment:
                 for e in errors
                 if e["tool"] != "generic" or not _STATUS_ONLY.fullmatch(e["signature"].split("::", 2)[2])
             )
-            observation["signature_matched"] = not signatures.isdisjoint(_diagnostic_keys(comparable))
+            keys = _diagnostic_keys(comparable)
+            observation.update(diagnostic_keys=keys, signature_matched=not signatures.isdisjoint(keys))
         return observation
 
     def prompt(self):
@@ -416,23 +420,40 @@ class LocalEnvironment:
                 "not_reproduced": "Failure not reproduced locally.",
             }
             return dict(status="skipped", reason=self.clean(reasons.get(status, self.inner.get("reason", "")))[:4000])
-        _, changed = worktree_patch(work, base)
+        before, changed = worktree_patch(work, base)
         if any(self.adapter.is_dependency_file(p) for p in changed):
             return dict(
                 status="skipped", reason="Dependency declarations changed; the local environment is no longer reliable."
             )
         with _view(work, work):
-            repro = self._observe(self._repro_command(), network=False)
+            repro = self._observe(self._repro_command(), network=False, signatures=self.target_signatures)
             if repro["exit_code"] is None:
                 return dict(status="error", reason=repro["output"])
+            keys = repro["diagnostic_keys"]
+            remaining = keys & (self.baseline_signatures - self.target_signatures)
             if repro["exit_code"]:
-                prefix = f"Reproduction exited {repro['exit_code']}: "
-                return dict(status="fail", reason=prefix + repro["output"][-(4000 - len(prefix)) :])
+                reasons = []
+                if repro["exit_code"] == TIMEOUT_EXIT or not self.target_signatures or not keys:
+                    reasons.append("Cannot compare diagnostics (timeout or no comparable signatures).")
+                else:
+                    if targets := keys & self.target_signatures:
+                        reasons.append("Target diagnostics still present: " + ", ".join(sorted(targets))[:700])
+                    if new := keys - self.baseline_signatures:
+                        reasons.append("New diagnostics absent from the baseline: " + ", ".join(sorted(new))[:700])
+                if reasons:
+                    prefix = f"Reproduction exited {repro['exit_code']}. {' '.join(reasons)}\n"
+                    return dict(status="fail", reason=prefix + repro["output"][-(4000 - len(prefix)) :])
+            reproduction = dict(
+                command=self.spec["repro_command"],
+                exit_code=repro["exit_code"],
+                baseline_exit_codes=[r["exit_code"] for r in self.record["reproduction"]],
+                target_disappeared=not repro["signature_matched"] if self.target_signatures else None,
+                preexisting_count=len(remaining),
+                workspace_changed=worktree_patch(work, base)[0] != before,
+            )
             selection = tuple(sorted(self.adapter.related_tests(changed, work)))
             candidate = self._tests(selection)
-        verification = dict(
-            reproduction=dict(command=self.spec["repro_command"], exit_code=repro["exit_code"]), files=list(selection)
-        )
+        verification = dict(reproduction=reproduction, files=list(selection))
         candidate.update(verification)
         if candidate["passed"]:
             return dict(status="pass", test_results=candidate)
@@ -454,11 +475,15 @@ class LocalEnvironment:
                 return dict(
                     status="error", reason=f"Container check failed (exit {probe['exit_code']}).\n{probe['output']}"
                 )
-            detail = (
-                "Related tests were unavailable on the local baseline and excluded. The reproduction command passed."
-                if unavailable
-                else "The candidate could not complete related tests that ran on the baseline."
-            )
+            if unavailable:
+                outcome = (
+                    "Only pre-existing diagnostics remained."
+                    if repro["exit_code"]
+                    else "The reproduction command passed."
+                )
+                detail = "Related tests were unavailable on the local baseline and excluded. " + outcome
+            else:
+                detail = "The candidate could not complete related tests that ran on the baseline."
             runs = [
                 dict(name=name, exit_code=r["exit_code"], output=self.clean(r["summary"])[-1500:])
                 for name, r in (("candidate", candidate), ("baseline", original))

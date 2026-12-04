@@ -174,7 +174,14 @@ def test_blind_evidence_distinguishes_trigger_candidate_and_verification(env, tm
     )
     state = FixState.create(tmp_path / "state", case, dossier, {})
     _, mock = env("anthropic", [blind("reject")])
-    tests["reproduction"] = dict(command=command, exit_code=0)
+    tests["reproduction"] = dict(
+        command=command,
+        exit_code=0,
+        baseline_exit_codes=[1, 2],
+        target_disappeared=True,
+        preexisting_count=0,
+        workspace_changed=case == "httpx",
+    )
     review(
         state,
         repo,
@@ -195,6 +202,10 @@ def test_blind_evidence_distinguishes_trigger_candidate_and_verification(env, tm
         scope == f"changed files {expected_files} ({candidate_stat} text lines). The complete candidate diff follows."
     )
     assert all(f"diff --git a/{p} b/{p}" in diff for p in paths)
+    assert f"The flow reran this command: {command}" in body
+    assert "Baseline exit codes: [1, 2]. Candidate exit code: 0" in body
+    assert "Target diagnostics disappeared: yes" in body
+    assert f"Rerun changed workspace files: {'yes' if case == 'httpx' else 'no'}" in body
     evidence = json.loads(body.split("Inner test results\n")[1])
     assert evidence["reproduction"] == tests["reproduction"] and evidence["related_tests"]["files"] == tests["files"]
     if case == "integration":
@@ -208,6 +219,7 @@ def test_skipped_local_verification_retains_reason_in_blind_request(trial):
     run, _, _ = trial
     _, requests = run([blind("reject")], test_results=dict(status="skipped", reason="Failure not reproduced locally."))
     body = message_blocks(requests[0])[0][1][0]["text"]
+    assert "This alone is not grounds for rejection" in body and "outer CI" in body
     assert json.loads(body.split("Inner test results\n")[1]) == dict(
         status="Local verification skipped", detail="Failure not reproduced locally."
     )

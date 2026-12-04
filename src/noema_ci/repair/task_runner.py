@@ -276,6 +276,8 @@ def _repair_task(task, config, out_dir, workspace_root, import_dir, url, read_te
                 state,
                 local.backend,
                 local.env,
+                base=task.failed_sha,
+                hypothesis_limit=budget.limits["hypotheses"],
                 test_runner=local.tests if local.env else None,
                 command_wrapper=local.agent_command,
                 clean_output=clean,

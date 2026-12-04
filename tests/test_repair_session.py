@@ -32,6 +32,15 @@ def finish(outcome="submit", summary="Ready for gates"):
     return call("finish", outcome=outcome, summary=summary)
 
 
+def test_submission_guidance_when_verification_is_unavailable(make_session):
+    session, _ = make_session("openai", [])
+    guidance = next(d["description"] for d in session.tools.definitions() if d["name"] == "finish")
+    assert "submit a change supported by logs or code" in SYSTEM_PROMPT
+    assert "name the verification you could not complete" in SYSTEM_PROMPT and "Outer CI will decide" in SYSTEM_PROMPT
+    assert "without introducing new errors" in SYSTEM_PROMPT
+    assert "even if local verification is unavailable" in guidance and "no evidence-backed change" in guidance
+
+
 def rows(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
@@ -298,7 +307,7 @@ def test_feedback_and_give_up(protocol, make_session, tmp_path):
 def test_budget_blocks_the_next_request(make_session, key, limit, expected, tmp_path):
     script = [
         call("record_hypothesis", **H),
-        call("record_hypothesis", **H, refuted_by="New evidence"),
+        call("record_hypothesis", **dict(H, hypothesis="Another cause"), refuted_by="New evidence"),
         finish(),
     ]
     session, mock = make_session("openai", script, limits={key: limit})

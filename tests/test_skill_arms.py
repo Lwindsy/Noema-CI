@@ -1,9 +1,12 @@
 import asyncio
 import json
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from agents.pricing import estimate_cost
+from openai.resources.chat.completions import AsyncCompletions
 
 from noema_ci.bench.crb_import import write_log_snapshot
 from noema_ci.bench.task import write_tasks
@@ -97,12 +100,40 @@ def test_skill_query_uses_repair_transport_and_pricing(env, protocol, monkeypatc
 
     usage = arms._call(role, str, probe)
     assert len(attempts) == 2 and server.side_queries == 1
+    for request in attempts:
+        assert request["model"] == role["model"]
+        if protocol == "openai":
+            assert request["max_completion_tokens"] == 2200 and "max_tokens" not in request
+            assert request["reasoning_effort"] == "none"
+            assert request["messages"] == [{"role": "system", "content": "Select"}, {"role": "user", "content": "[]"}]
+        else:
+            assert request["max_tokens"] == 2200 and "max_completion_tokens" not in request
+            assert request["system"] == "Select" and request["messages"] == [{"role": "user", "content": "[]"}]
     assert usage["input_tokens"] == 7777 and usage["output_tokens"] == 333
     assert usage["cost_usd"] == pytest.approx(estimate_cost(role["model"], 7777, 333)[0])
     monkeypatch.setenv("FIXTURE_KEY", "")
     with pytest.raises(ValueError, match="configured repair credential"):
         arms._call(role, str, probe)
     assert server.side_queries == 1
+
+
+@pytest.mark.parametrize("choices", [[], [SimpleNamespace(message=SimpleNamespace(content=None))]])
+def test_empty_openai_skill_reply_still_records_usage(monkeypatch, choices):
+    usage = SimpleNamespace(
+        prompt_tokens=5, completion_tokens=2, prompt_tokens_details=SimpleNamespace(cached_tokens=3)
+    )
+    monkeypatch.setattr(
+        AsyncCompletions, "create", AsyncMock(return_value=SimpleNamespace(choices=choices, usage=usage))
+    )
+    monkeypatch.setenv("FIXTURE_KEY", "fixture-key")
+    role = dict(model="gpt-5-nano", protocol="openai", api_key_env="FIXTURE_KEY", api_base="http://127.0.0.1:1")
+
+    async def probe(*, side_query, usage_snapshot):
+        assert await side_query("Select", "[]") == ""
+        return usage_snapshot()
+
+    snapshot = arms._call(role, str, probe)
+    assert (snapshot["input_tokens"], snapshot["output_tokens"], snapshot["cache_read_tokens"]) == (5, 2, 3)
 
 
 @pytest.fixture

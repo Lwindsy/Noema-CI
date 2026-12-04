@@ -64,6 +64,15 @@ def _call(role, clean, operation, *args, **kwargs):
                 retry_requests=True,
                 enable_mcp=False,
             )
+        if agent.use_openai:
+            resp = await agent._openai_client.chat.completions.create(
+                model=agent.model,
+                **agent._openai_reasoning,
+                max_completion_tokens=2200,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": clean(user)}],
+            )
+            agent._record_side_usage(resp.usage, anthropic=False)
+            return clean(resp.choices[0].message.content or "") if resp.choices else ""
         return clean(await agent._build_side_query(max_tokens=2200)(system, clean(user)))
 
     def snapshot():

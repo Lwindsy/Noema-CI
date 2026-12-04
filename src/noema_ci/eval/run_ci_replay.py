@@ -6,6 +6,7 @@ import os
 import platform
 import re
 import shutil
+import subprocess
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -13,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryFile, mkdtemp
 from time import monotonic
 
-from eval.run_gaia import REPO_ROOT, _git_commit, _read_json, _wilson, completed_jobs, existing_result, run_worker
+from eval.run_gaia import _read_json, _wilson, completed_jobs, existing_result, run_worker
 
 from noema_ci.bench.crb_import import parquet_sha256
 from noema_ci.bench.task import read_tasks
@@ -39,6 +40,16 @@ from noema_ci.repro.docker import _CLIENT_VARS, CONTAINER_LABEL, TIMEOUT_EXIT, d
 from noema_ci.skills import replay_skills
 
 
+def _git_commit() -> str | None:
+    directory = Path(__file__).resolve().parent
+    cmd = ["git", "rev-parse", "--short", "HEAD"]
+    try:
+        result = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, check=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() or None
+
+
 def worker_env(config, *, envcheck=False):
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
     if os.name == "nt":
@@ -51,7 +62,7 @@ def worker_env(config, *, envcheck=False):
         allowed.update(credential_names(config))
     return {
         **{k: os.environ[k] for k in os.environ if k in allowed or k.upper() in allowed},
-        "PYTHONPATH": str(REPO_ROOT),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
         "PYTHONUTF8": "1",
         "NOEMA_AUTO_SKILL_EVOLUTION": "0",
     }
@@ -200,6 +211,9 @@ def _selected_tasks(config_path, config, root):
 
 
 def replay(config_path, root, out, work_root):
+    commit = _git_commit()
+    if not commit:
+        raise ValueError("Cannot determine the Noema-CI Git commit. Ensure Git can read HEAD in the package checkout.")
     root, out, work_root = (Path(p).resolve() for p in (root, out, work_root))
     config = validate_config(_read_json(config_path))
     manifest, tasks = _selected_tasks(config_path, config, root)
@@ -213,7 +227,7 @@ def replay(config_path, root, out, work_root):
         record = (
             _read_json(path)
             if path.exists()
-            else dict(**identity, git_commit=_git_commit(), platform=platform.platform(), started_at=_now())
+            else dict(**identity, git_commit=commit, platform=platform.platform(), started_at=_now())
         )
         if any(record.get(k) != v for k, v in identity.items()):
             raise ValueError("Cannot resume a different configuration or dataset in this directory")
@@ -221,7 +235,6 @@ def replay(config_path, root, out, work_root):
         record.setdefault("config_directory", str(Path(config_path).resolve().parent))
         if "skills" in config:
             config = _runtime_config(config, record["config_directory"])
-            commit = _git_commit()
             if record["git_commit"] != commit:
                 raise ValueError("Cannot resume a skill arm with different code")
             _check_base(config, identity, commit)

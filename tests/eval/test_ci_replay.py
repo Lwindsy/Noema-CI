@@ -5,6 +5,8 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from eval import run_gaia
@@ -27,7 +29,8 @@ from tests.test_workspace import task
 
 
 @pytest.fixture
-def experiment(tmp_path):
+def experiment(tmp_path, monkeypatch):
+    monkeypatch.setattr(replay, "_git_commit", lambda: "abc1234")
     root = tmp_path / "import"
     root.mkdir()
     (root / "tasks").mkdir()
@@ -49,6 +52,25 @@ def experiment(tmp_path):
         return replay.replay(cfg_path, root, out, work)
 
     return cfg, records, root, cfg_path, out, work, run
+
+
+def test_git_commit_uses_package_checkout(monkeypatch):
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="abc1234\n"))
+    monkeypatch.setattr(subprocess, "run", run)
+    assert replay._git_commit() == "abc1234"
+    assert run.call_args.args == (["git", "rev-parse", "--short", "HEAD"],)
+    assert run.call_args.kwargs["cwd"] == Path(replay.__file__).resolve().parent
+    for failure in (FileNotFoundError(), subprocess.CalledProcessError(128, "git")):
+        run.side_effect = failure
+        assert replay._git_commit() is None
+
+
+def test_missing_commit_stops_replay_before_tasks(experiment, monkeypatch):
+    _, _, _, _, out, _, run = experiment
+    monkeypatch.setattr(replay, "_git_commit", lambda: None)
+    with pytest.raises(ValueError, match="Noema-CI Git commit"):
+        run()
+    assert not out.exists()
 
 
 def test_real_workers_checkout_errors_isolation_resume_and_cli(experiment, tmp_path, monkeypatch, capsys):
@@ -77,6 +99,7 @@ def test_real_workers_checkout_errors_isolation_resume_and_cli(experiment, tmp_p
     monkeypatch.setattr(replay, "run_worker", launch)
     monkeypatch.setattr(replay, "run_one", one)
     result = run()
+    assert result["git_commit"] == "abc1234"
     assert result["tasks"] == {"sample-1": "error", "sample-2": "gave_up", "sample-3": "gave_up"}
     assert len(set(worker_roots)) == 3 and not list(work.iterdir())
     assert not list(out.rglob("worker.log"))
@@ -141,8 +164,8 @@ def test_second_process_rejected_by_directory_lock(experiment):
         proc = subprocess.run(
             [
                 sys.executable,
-                "-m",
-                "noema_ci.eval.run_ci_replay",
+                "-c",
+                "from noema_ci.eval import run_ci_replay as r; r._git_commit = lambda: 'abc1234'; r.main()",
                 "run",
                 "--config",
                 str(cfg_path),
@@ -155,7 +178,7 @@ def test_second_process_rejected_by_directory_lock(experiment):
             ],
             capture_output=True,
             timeout=30,
-            cwd=replay.REPO_ROOT,
+            cwd=Path(replay.__file__).resolve().parents[2],
         )
     assert proc.returncode and b"Another process is writing" in proc.stderr
     assert not (out / "run.json").exists()
@@ -166,6 +189,7 @@ def test_worker_environment_delivered_to_subprocess(monkeypatch, tmp_path):
     monkeypatch.setenv("FIXTURE_KEY", "synthetic-secret")
     monkeypatch.setenv("UNRELATED_CANARY", "private")
     env = replay.worker_env(cfg)
+    assert env["PYTHONPATH"] == str(Path(replay.__file__).resolve().parents[2])
     assert set(env) <= {
         "PATH",
         "SYSTEMROOT",

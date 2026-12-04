@@ -687,13 +687,19 @@ def test_partial_preparation_keeps_container_offline_and_skips_reproduction(tria
     assert env.gate(work, base, None)["status"] == "skipped"
 
 
-@pytest.mark.parametrize("shell,executable", [("", "/bin/bash"), ("bash", "/bin/bash"), ("sh", "/bin/sh")])
-def test_agent_and_reproduction_share_step_environment_and_shell(trial, shell, executable):
-    env, _, spec, _, _, prepare = trial
-    spec.update(repro_env={"MODE": "scoped"}, repro_shell=shell, repro_working_directory="pkg")
-    prepare()
+@pytest.mark.parametrize("workflow_shell,bash_available", [("bash", True), ("sh", True), ("bash", False)])
+def test_agent_continues_after_failure_with_the_step_environment(trial, tmp_path, workflow_shell, bash_available):
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("A POSIX shell is needed for the shell-backed fake")
+    env, _, spec, work, _, _ = trial
+    env.spec = spec | dict(repro_env={"MODE": "scoped"}, repro_shell=workflow_shell, repro_working_directory="pkg")
     env.prepend_path = ["/opt/tools/bin"]
-    agent = env.agent_command("echo probe")
-    for cmd in (agent, env._repro_command()):
-        assert executable in cmd and "/opt/tools/bin" in cmd and "MODE=scoped" in cmd
-    assert "cd -- pkg" not in agent
+    script = "false\nfalse | true\nprintf '%s\\n' \"$?:$MODE:${PATH%%:*}\"\n"
+    if bash_available:
+        script += 'test -n "$BASH_VERSION"'
+    cmd = env.agent_command(script).replace("/tmp/noema-", shlex.quote(tmp_path.as_posix()) + "/noema-")
+    if not bash_available:
+        cmd = cmd.replace("/bin/bash", "/no-such-interpreter")
+    run = subprocess.run([sh, "-c", cmd], cwd=work, capture_output=True, text=True, timeout=15)
+    assert (run.returncode, run.stdout, run.stderr) == (0, "0:scoped:/opt/tools/bin\n", "")

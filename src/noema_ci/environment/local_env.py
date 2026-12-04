@@ -13,7 +13,6 @@ from time import monotonic, sleep
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from ..adapters.python_env import _shell_command
 from ..diagnosis.dossier import extract_log_errors
 from ..diagnosis.logclean import clean_log
 from ..experiment.baseline_steps import read_baseline_steps
@@ -299,10 +298,12 @@ class LocalEnvironment:
         )
 
     def agent_command(self, script):
-        if not self.spec:
-            return script
-        shell = self.spec.get("repro_shell", "")
-        return self.command(_shell_command(shell, script), self.spec["repro_env"], shell=shell, errexit=False)
+        # Choose the interpreter before running the script so a nonzero exit never retries it.
+        command = (
+            "if [ -x /bin/bash ]; then set -- /bin/bash +e +o pipefail; else set -- /bin/sh; fi\n"
+            'exec "$@" -c ' + shlex.quote(script)
+        )
+        return self.command(command, self.spec.get("repro_env"), shell="sh", errexit=False)
 
     def command(self, script, overrides=None, directory=None, *, shell=None, errexit=True):
         if not self.spec:

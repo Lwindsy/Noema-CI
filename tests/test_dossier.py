@@ -331,6 +331,16 @@ def test_primary_prefers_adapter_and_preserves_evidence_order(task):
     assert "Primary error\nmissing 'name'" in text and text.index("Primary error") < text.index(generic["message"])
 
 
+@pytest.mark.parametrize("phase", ["setup", "teardown"])
+def test_pytest_fixture_evidence_is_retained_after_a_test_body_failure(task, phase):
+    fixture = f"____ ERROR at {phase} of test_first ____\nE   Failed: tool missing\n"
+    body = "____ test_second ____\nE   AssertionError: bad value\n"
+    for log, messages in [(fixture, ["tool missing"]), (fixture + body, ["bad value", "tool missing"])]:
+        dossier = build_dossier(task, [("lint", run("pytest", log))])
+        assert [e["message"] for e in dossier["errors"]] == messages
+        assert dossier["signature"] == dossier["errors"][0]["signature"]
+
+
 @pytest.mark.parametrize("room", [3, 20])
 def test_clipped_tail_keeps_the_end(task, room):
     raw = "prefix" + ("x" * 200) + "END"

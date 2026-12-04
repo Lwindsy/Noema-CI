@@ -13,6 +13,7 @@ from time import monotonic, sleep
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from ..adapters.python_env import _shell_command
 from ..diagnosis.dossier import extract_log_errors
 from ..diagnosis.logclean import clean_log
 from ..experiment.baseline_steps import read_baseline_steps
@@ -220,7 +221,8 @@ class LocalEnvironment:
         container_task = replace(task, id=container_tag or task.id)
         self.env = self.backend.prepare(container_task)
         try:
-            if not local or self.record["blockers"]:
+            prepared = self.spec.get("setup_before_blocker", 0)
+            if not local or (self.record["blockers"] and not prepared):
                 self.record["status"] = "blocked" if local else "skipped"
                 if not local:
                     self.record["reason"] = self.clean(self.inner["reason"])[:4000]
@@ -243,8 +245,11 @@ class LocalEnvironment:
                     if url:
                         host = urlsplit(url).hostname
                         trusted_hosts = {"PIP_TRUSTED_HOST": host, "UV_INSECURE_HOST": host}
-                    for step in self.spec["setup"]:
-                        cmd = self.command(step["run"], step["env"] | trusted_hosts, step["working_directory"])
+                    steps = self.spec["setup"][:prepared] if self.record["blockers"] else self.spec["setup"]
+                    for step in steps:
+                        cmd = self.command(
+                            step["run"], step["env"] | trusted_hosts, step["working_directory"], shell=step.get("shell")
+                        )
                         if url:
                             cmd = re.sub(re.escape(proxy) + r"(?![\w.:-])", url, cmd)
                         observation = self._observe(cmd, network=True)
@@ -263,6 +268,9 @@ class LocalEnvironment:
                 raise
             except Exception as exc:
                 self.record["notes"].append(self.clean(str(exc))[:4000])
+                return
+            if self.record["blockers"]:
+                self.record["status"] = "blocked"
                 return
         finally:
             if self.env is not None:
@@ -283,9 +291,20 @@ class LocalEnvironment:
             self.record["notes"].append("At least one local run did not match a dossier error signature.")
 
     def _repro_command(self):
-        return self.command(self.spec["repro_command"], self.spec["repro_env"], self.spec["repro_working_directory"])
+        return self.command(
+            self.spec["repro_command"],
+            self.spec["repro_env"],
+            self.spec["repro_working_directory"],
+            shell=self.spec.get("repro_shell"),
+        )
 
-    def command(self, script, overrides=None, directory=None, *, errexit=True):
+    def agent_command(self, script):
+        if not self.spec:
+            return script
+        shell = self.spec.get("repro_shell", "")
+        return self.command(_shell_command(shell, script), self.spec["repro_env"], shell=shell, errexit=False)
+
+    def command(self, script, overrides=None, directory=None, *, shell=None, errexit=True):
         if not self.spec:
             return script
         # FileCommandManager replaces the previous step's files with fresh empty files under the runner temp dir.
@@ -301,7 +320,7 @@ class LocalEnvironment:
             prefix = shlex.quote(":".join(self.prepend_path))
             script = f'export PATH={prefix}"${{PATH:+:$PATH}}"\n{script}'
         env = shlex.join(["env", "--", *(f"{k}={v}" for k, v in variables.items())])
-        shell = shlex.join(["/bin/sh", "-ec" if errexit else "-c", script])
+        shell = shlex.join(["/bin/sh" if shell == "sh" else "/bin/bash", "-ec" if errexit else "-c", script])
         return " && ".join([*init, env + " " + shell])
 
     def _read_files(self):

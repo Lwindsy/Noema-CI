@@ -673,3 +673,27 @@ def test_invalid_environment_file_fails_setup(trial, content):
     assert "GITHUB_ENV" in step["output"] and content not in step["output"]
     assert env.exports == {"EARLY": "hidden"} and env.prepend_path == ["/bin"]
     assert "hidden" not in json.dumps(env.record)
+
+
+def test_partial_preparation_keeps_container_offline_and_skips_reproduction(trial):
+    env, backend, spec, work, base, prepare = trial
+    spec.update(blockers=["unresolved expression: fixture"], setup_before_blocker=1)
+    spec["setup"].append(dict(name="unknown", run="unknown-command", env={}, working_directory=None))
+    prepare()
+    assert not backend.connected
+    assert [s["name"] for s in env.record["setup"]] == ["check"]
+    assert env.record["status"] == "blocked" and not env.record["reproduction"]
+    assert all("unknown-command" not in cmd for cmd, _, _ in backend.calls)
+    assert env.gate(work, base, None)["status"] == "skipped"
+
+
+@pytest.mark.parametrize("shell,executable", [("", "/bin/bash"), ("bash", "/bin/bash"), ("sh", "/bin/sh")])
+def test_agent_and_reproduction_share_step_environment_and_shell(trial, shell, executable):
+    env, _, spec, _, _, prepare = trial
+    spec.update(repro_env={"MODE": "scoped"}, repro_shell=shell, repro_working_directory="pkg")
+    prepare()
+    env.prepend_path = ["/opt/tools/bin"]
+    agent = env.agent_command("echo probe")
+    for cmd in (agent, env._repro_command()):
+        assert executable in cmd and "/opt/tools/bin" in cmd and "MODE=scoped" in cmd
+    assert "cd -- pkg" not in agent

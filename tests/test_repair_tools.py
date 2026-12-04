@@ -18,6 +18,7 @@ CORE = {
     "read_file",
     "write_file",
     "edit_file",
+    "restore_file",
     "list_files",
     "search",
     "run_command",
@@ -87,9 +88,9 @@ def test_finish_attribution_preserves_no_skill_tool_definitions(setup):
     args = dict(outcome="give_up", summary="No fix", skills_used=["b", "other", "a", "b"])
     assert json.loads(tools.execute("finish", args))["skills_used"] == ["b", "a", "b"]
     for plain in (RepairTools(*setup), RepairTools(*setup, skills_injected=[])):
-        # Compact JSON of the no-skill tool definitions at baseline 9ab9fe7.
+        # Pin the shared repair tool contract for sessions without injected skills.
         encoded = json.dumps(plain.definitions(), separators=(",", ":")).encode()
-        assert sha256(encoded).hexdigest() == "325ce5b95c58db4c3687a1bf3e662e15df4e823eecf37f331fc7ba2e52284a44"
+        assert sha256(encoded).hexdigest() == "9391c13d8fcf4b66b14345cfa7ee50e20a35694976572f906368233989e7c09d"
         assert plain.execute("finish", args).startswith("Error:") and plain.declared_skills is None
 
 
@@ -136,6 +137,56 @@ def test_unique_edit_unicode_quotes_and_write_limit(setup):
     assert tools.execute("write_file", dict(file_path=".", content="x")).startswith("Error:")
 
 
+def test_search_and_list_file_or_empty_root(setup):
+    root = setup[0]
+    for name in ("one.txt", "two.txt"):
+        (root / name).write_text("needle")
+    tools = RepairTools(*setup)
+    for path in ({}, {"path": ""}, {"path": "."}, {"path": "one.txt"}):
+        names = ["one.txt"] if path.get("path") == "one.txt" else ["one.txt", "two.txt"]
+        assert json.loads(tools.execute("list_files", path))["entries"] == names
+        assert [m["file"] for m in json.loads(tools.execute("search", {**path, "text": "needle"}))["matches"]] == names
+
+
+def test_shrink_guard_and_restore_original_commit(setup):
+    root, state, *_ = setup
+    content = "".join(f"line {n}\n" for n in range(10))
+    path = root / "example.txt"
+    path.write_bytes(content.encode())
+    run_git(root, "add", ".")
+
+    def commit(message):
+        run_git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-am", message)
+
+    commit("baseline")
+    tools = RepairTools(*setup, base=run_git(root, "rev-parse", "HEAD").stdout.strip(), hypothesis_limit=2)
+    path.write_text(content + "later\n")
+    commit("later HEAD")
+    target = dict(file_path=path.name)
+    assert "active hypothesis" in tools.execute("restore_file", target)
+    state.record_hypothesis(**HYPOTHESIS)
+    conflict = tools.execute("record_hypothesis", HYPOTHESIS | {"hypothesis": "Different cause"})
+    assert "Hypothesis 1 is active" in conflict and "Remaining replacements: 2" in conflict
+    assert "read_file" in tools.execute("restore_file", target)
+    tools.execute("read_file", target)
+    for replacement in ("", "TODO\n", "a\nb\n"):
+        assert "restore_file" in tools.execute("write_file", target | {"content": replacement})
+        assert "restore_file" in tools.execute(
+            "edit_file", target | {"old_string": content + "later\n", "new_string": replacement}
+        )
+        assert path.read_text() == content + "later\n"
+    assert not tools.execute("write_file", target | {"content": "a\nb\nc\nd\n"}).startswith("Error:")
+    assert json.loads(tools.execute("restore_file", target))["status"] == "restored"
+    assert path.read_bytes() == run_git(root, "show", "HEAD~1:example.txt", binary=True).stdout
+    path.unlink()
+    limited = RepairTools(*setup, base=tools.base, limits=ToolLimits(max_write_bytes=2))
+    assert json.loads(limited.execute("restore_file", target))["status"] == "restored" and path.is_file()
+    added = dict(file_path="new.txt")
+    assert json.loads(tools.execute("write_file", added | {"content": ""}))["bytes"] == 0
+    assert json.loads(tools.execute("restore_file", added))["status"] == "absent as in baseline"
+    assert not (root / "new.txt").exists()
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -159,6 +210,7 @@ def test_forbidden_paths_across_file_tools(setup, raw):
         ("read_file", dict(file_path=raw)),
         ("write_file", dict(file_path=raw, content="x")),
         ("edit_file", dict(file_path=raw, old_string="a", new_string="b")),
+        ("restore_file", dict(file_path=raw)),
         ("list_files", dict(path=raw)),
         ("search", dict(path=raw, text="x")),
     ]:
@@ -177,6 +229,7 @@ def test_workflow_readable_and_protected_with_case_variants(setup):
         for name, args in (
             ("write_file", dict(content="another")),
             ("edit_file", dict(old_string="marker", new_string="new")),
+            ("restore_file", {}),
         ):
             message = tools.execute(name, dict(file_path=path, **args))
             assert message.startswith("Error:") and "finish summary" in message

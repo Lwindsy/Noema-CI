@@ -69,6 +69,7 @@ def run_git(
     binary: bool = False,
     extra_env: dict | None = None,
     input_data=None,
+    stdout=subprocess.PIPE,
 ) -> subprocess.CompletedProcess:
     # Ignore ambient repository selectors, URL rewrites, credential helpers, and netrc.
     env = {
@@ -111,7 +112,8 @@ def run_git(
             env=env,
             input=input_data,
             stdin=subprocess.DEVNULL if input_data is None else None,
-            capture_output=True,
+            stdout=stdout,
+            stderr=subprocess.PIPE,
             encoding=None if binary else "utf-8",
             errors=None if binary else "replace",
             timeout=timeout,

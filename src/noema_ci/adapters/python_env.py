@@ -319,6 +319,23 @@ def _shell_command(shell, command):
     raise ValueError(f"unsupported shell: {shell}")
 
 
+def _pip_prefix(script):
+    """Pre-install only complete, literal package-install lines preceding another command."""
+    lines = script.strip().splitlines()
+    installs = []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not re.fullmatch(
+            r"\s*(?:python3?\s+-m\s+pip|pip3?)\s+install\s+(?:(?:-U|--upgrade)\s+)?"
+            r"[A-Za-z0-9][\w.-]*(?:==[\w.+-]+)?(?:\s+[A-Za-z0-9][\w.-]*(?:==[\w.+-]+)?)*\s*",
+            line,
+        ):
+            return "\n".join(installs)
+        installs.append(line)
+    return ""
+
+
 def _wayback_url(service):
     if not isinstance(service, dict) or not re.fullmatch(
         r"ghcr\.io/waleko/pypi-wayback(?::[\w][\w.-]{0,127})?", str(service.get("image", "")), re.ASCII
@@ -647,9 +664,9 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
         def field(value):
             return resolve(value, scope, bindings=bindings, cache=cache)
 
-        def setup(command, directory=None):
+        def setup(command, directory=None, **options):
             name = field(step["name"]) if "name" in step else "Run " + command.partition("\n")[0]
-            spec["setup"].append(dict(name=name, run=command, working_directory=directory, env=overrides))
+            spec["setup"].append(dict(name=name, run=command, working_directory=directory, env=overrides, **options))
 
         uses = step.get("uses", "")
         action, _, ref = uses.partition("@")
@@ -718,6 +735,10 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
         directory = field(directory) if directory is not None else None
         if failed:
             spec.update(repro_command=command, repro_env=overrides, repro_working_directory=directory)
+            if shell:
+                spec["repro_shell"] = shell
+            if prefix := _pip_prefix(script):
+                setup(_shell_command(shell, prefix), directory, best_effort=True, shell=shell)
             for install in _direct_hook_installs(script):
                 spec["setup"].append(
                     dict(
@@ -730,9 +751,10 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
                 )
                 spec["notes"].append(f"Added best-effort hook preparation: {install}")
         else:
-            setup(command, directory)
+            setup(command, directory, **({"shell": shell} if shell == "sh" else {}))
 
     job_cache = {}
+    prepared = 0
     for i, step in enumerate(job["steps"][: end + 1]):
         failed = i == end
         leaves = list(expand(step, failed, {}, None, 0, job_cache, i))
@@ -743,6 +765,8 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
                 blockers.append(f"failed action: {step['uses']} (no executable composite step)")
         for index, leaf in enumerate(leaves):
             process(leaf, failed and index == len(leaves) - 1)
+        if not blockers:
+            prepared = len(spec["setup"])
     if observed is not None:
         # Without a status function GitHub also requires success() after a failed step.
         context = dict(matrix=matrix, env=env | exports, **step_context(None))
@@ -778,4 +802,10 @@ def env_spec(workflow, repo, *, action_pins=None, baseline_steps=None, job_name=
     else:
         spec["notes"].append(f"No unique exact setup-python version; using {DEFAULT_IMAGE}.")
     spec["blockers"] = list(dict.fromkeys(blockers))
+    if (
+        blockers
+        and prepared
+        and all(b == "conditional step" or b.startswith("unresolved expression:") for b in blockers)
+    ):
+        spec["setup_before_blocker"] = prepared
     return spec

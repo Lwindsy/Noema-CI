@@ -736,3 +736,33 @@ def test_invalid_environment_file_fails_setup(trial, content):
     assert "GITHUB_ENV" in step["output"] and content not in step["output"]
     assert env.exports == {"EARLY": "hidden"} and env.prepend_path == ["/bin"]
     assert "hidden" not in json.dumps(env.record)
+
+
+def test_partial_preparation_keeps_container_offline_and_skips_reproduction(trial):
+    env, backend, spec, work, base, prepare = trial
+    spec.update(blockers=["unresolved expression: fixture"], setup_before_blocker=1)
+    spec["setup"].append(dict(name="unknown", run="unknown-command", env={}, working_directory=None))
+    prepare()
+    assert not backend.connected
+    assert [s["name"] for s in env.record["setup"]] == ["check"]
+    assert env.record["status"] == "blocked" and not env.record["reproduction"]
+    assert all("unknown-command" not in cmd for cmd, _, _ in backend.calls)
+    assert env.gate(work, base, None)["status"] == "skipped"
+
+
+@pytest.mark.parametrize("workflow_shell,bash_available", [("bash", True), ("sh", True), ("bash", False)])
+def test_agent_continues_after_failure_with_the_step_environment(trial, tmp_path, workflow_shell, bash_available):
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("A POSIX shell is needed for the shell-backed fake")
+    env, _, spec, work, _, _ = trial
+    env.spec = spec | dict(repro_env={"MODE": "scoped"}, repro_shell=workflow_shell, repro_working_directory="pkg")
+    env.prepend_path = ["/opt/tools/bin"]
+    script = "false\nfalse | true\nprintf '%s\\n' \"$?:$MODE:${PATH%%:*}\"\n"
+    if bash_available:
+        script += 'test -n "$BASH_VERSION"'
+    cmd = env.agent_command(script).replace("/tmp/noema-", shlex.quote(tmp_path.as_posix()) + "/noema-")
+    if not bash_available:
+        cmd = cmd.replace("/bin/bash", "/no-such-interpreter")
+    run = subprocess.run([sh, "-c", cmd], cwd=work, capture_output=True, text=True, timeout=15)
+    assert (run.returncode, run.stdout, run.stderr) == (0, "0:scoped:/opt/tools/bin\n", "")

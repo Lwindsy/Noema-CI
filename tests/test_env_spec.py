@@ -71,6 +71,46 @@ jobs:
     }
 
 
+@pytest.mark.parametrize(
+    "script,prefix",
+    [
+        (
+            "# tooling\npython -m pip install -U pip\npip install probe==1.0 helper\nprobe check",
+            "python -m pip install -U pip\npip install probe==1.0 helper",
+        ),
+        ("pip install probe", ""),
+        ("pip install probe && probe check", ""),
+        ("pip install probe | tee log\nprobe check", ""),
+        ('pip install "$NAME"\nprobe check', ""),
+        ("echo start\npip install probe\nprobe check", ""),
+    ],
+)
+def test_prepare_only_literal_leading_installs(script, prefix):
+    step = {"name": "Test", "run": script, "working-directory": "pkg", "env": {"MODE": "ci"}}
+    spec = derive(json.dumps({"jobs": {"build": {"runs-on": "ubuntu-latest", "steps": [step]}}}))
+    assert spec["repro_command"] == script
+    assert [s["run"] for s in spec["setup"]] == ([prefix] if prefix else [])
+    for setup in spec["setup"]:
+        assert setup["best_effort"] and setup["working_directory"] == "pkg" and setup["env"] == {"MODE": "ci"}
+
+
+@pytest.mark.parametrize("global_issue", ["", "env: {DYNAMIC: '${{ github.ref_name }}'}", "container: custom"])
+def test_unresolved_step_keeps_only_the_definite_setup_prefix(global_issue):
+    spec = derive(f"""
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    {global_issue}
+    steps:
+      - run: install
+      - run: echo ${{{{ steps.dynamic.outputs.value }}}}
+      - run: later
+      - {{name: Test, run: check}}
+""")
+    assert spec["blockers"]
+    assert spec.get("setup_before_blocker", 0) == (0 if global_issue else 1)
+
+
 def test_first_locatable_linux_matrix_job_and_default_step_name():
     workflow = """
 jobs:

@@ -174,6 +174,7 @@ class _Hit:
     summary: bool = False
     context: str | None = None
     path_template: str | None = None
+    phase: str = ""
 
 
 def _exception(text: str) -> tuple[str, str] | None:
@@ -206,7 +207,9 @@ def _summary(text: str, index: int) -> _Hit | None:
         "Failed" if status == "FAILED" else "CollectionError",
         message or node,
     )
-    return _Hit(index, "pytest", kind, message, file, subject=node, summary=True)
+    return _Hit(
+        index, "pytest", kind, message, file, subject=node, summary=True, phase="call" if status == "FAILED" else ""
+    )
 
 
 def _trace_hit(lines, start, trace, tool, subject):
@@ -359,6 +362,7 @@ def _pyright_hit(lines, index, diagnostic):
 
 def _scan(lines: list[str]):
     linter = "ruff/flake8"
+    phase = ""
     subject = None
     frame = None
     hook = unit = None
@@ -412,6 +416,7 @@ def _scan(lines: list[str]):
             had_unit = False
             unit = None
             subject = frame = None
+            phase = ""
         if text.startswith("=") and ("test session starts" in text or "short test summary info" in text):
             in_pytest = True
         elif text.startswith("==") and re.search(r"\bin [\d.]+s", text):
@@ -472,10 +477,17 @@ def _scan(lines: list[str]):
             continue
         if text.startswith("=="):
             subject = frame = None
+            phase = ""
         elif text.startswith("__"):
             section = _SECTION.match(text)
             if section:
-                subject = re.sub(r"^ERROR (?:collecting |at (?:setup|teardown) of )", "", section[1])
+                title = section[1]
+                phase = (
+                    "fixture"
+                    if title.startswith(("ERROR at setup of ", "ERROR at teardown of "))
+                    else ("" if title.startswith("ERROR ") else "call")
+                )
+                subject = re.sub(r"^ERROR (?:collecting |at (?:setup|teardown) of )", "", title)
                 frame = None
         elif text.startswith(("FAILED ", "ERROR ")):
             entry = _summary(text, index)
@@ -491,7 +503,7 @@ def _scan(lines: list[str]):
                     if footer:
                         location = footer[1], int(footer[2])
                         break
-                yield _Hit(index, "pytest", *parsed, *location, subject)
+                yield _Hit(index, "pytest", *parsed, *location, subject, phase=phase)
             continue
         if "::" in text and (" FAILED" in text or " ERROR" in text):
             verbose = _VERBOSE_TEST.match(text)
@@ -539,7 +551,7 @@ def _scan(lines: list[str]):
             parsed = _exception(text)
             if parsed:
                 location = frame or (subject if subject.endswith(".py") else None, None)
-                yield _Hit(index, "pytest", *parsed, *location, subject)
+                yield _Hit(index, "pytest", *parsed, *location, subject, phase=phase)
         msg = text.removeprefix("ERROR: ").strip()
         for kind, pattern in _PIP_ERRORS:
             if pattern.match(msg):
@@ -664,6 +676,10 @@ class PythonAdapter(LanguageAdapter):
                         break
         result = []
         seen = set()
+        # A fixture can abort hundreds of tests before their bodies run. Keep its evidence
+        # but prefer the diagnostic from a test that actually ran in this log.
+        if any(hit.phase == "call" and hit.index not in suppressed for hit in hits):
+            hits.sort(key=lambda hit: hit.phase == "fixture")
         for hit in hits:
             if hit.index in suppressed:
                 continue

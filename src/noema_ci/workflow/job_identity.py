@@ -5,7 +5,7 @@ from itertools import product
 from math import prod
 
 from .actions_expression import UNKNOWN as _UNKNOWN
-from .actions_expression import DisplayValue, Partial, evaluate, truth
+from .actions_expression import DisplayValue, KnownPrefix, Partial, evaluate, truth
 from .actions_expression import scalar as _scalar
 
 DEFAULT_RUNNER_MAP = {"ubuntu-latest": "ubuntu-24.04"}
@@ -98,7 +98,7 @@ def _contexts(matrix, env, runner_os, github, *, inputs=_UNKNOWN, steps=None):
     # Local Linux containers target x86-64; use /tmp for runner scratch and /opt/hostedtoolcache for tools.
     runner = Partial(os=runner_os, arch="X64", debug="", temp="/tmp", tool_cache="/opt/hostedtoolcache")
     if isinstance(env, dict):
-        env = {k: _scalar(v) for k, v in env.items()}
+        env = {k: v if isinstance(v, KnownPrefix) else _scalar(v) for k, v in env.items()}
     return dict(
         matrix=matrix if matrix is not None else _UNKNOWN,
         env=env,
@@ -230,12 +230,15 @@ def _job_matches(names, parsed, *, locating=False, github=None):
     return result
 
 
-def render_value(value, matrix, env, *, runner_os=None, github=None, inputs=_UNKNOWN, steps=None):
+def render_value(value, matrix, env, *, runner_os=None, github=None, inputs=_UNKNOWN, steps=None, render_prefix=None):
     """Substitute known values, leaving unresolved expressions available for diagnostics."""
     contexts = _contexts(matrix, env, runner_os, github, inputs=inputs, steps=steps)
 
     def replace(match):
-        resolved = _scalar(evaluate(match[0][3:-2], contexts))
+        value = evaluate(match[0][3:-2], contexts)
+        if render_prefix and isinstance(value, KnownPrefix):
+            return render_prefix(value)
+        resolved = _scalar(value)
         return match[0] if resolved is _UNKNOWN else resolved
 
     return EXPRESSION_PATTERN.sub(replace, _scalar(value))

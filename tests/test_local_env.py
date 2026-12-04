@@ -766,3 +766,85 @@ def test_agent_continues_after_failure_with_the_step_environment(trial, tmp_path
         cmd = cmd.replace("/bin/bash", "/no-such-interpreter")
     run = subprocess.run([sh, "-c", cmd], cwd=work, capture_output=True, text=True, timeout=15)
     assert (run.returncode, run.stdout, run.stderr) == (0, "0:scoped:/opt/tools/bin\n", "")
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_local_push_ref_and_multiline_output_reach_offline_reproduction(trial, tmp_path, monkeypatch, empty):
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("A POSIX shell is needed for the shell-backed fake")
+    from noema_ci.workflow.job_identity import locate_failure
+
+    env, backend, _, work, base, _ = trial
+    monkeypatch.setattr(local, "locate_failure", locate_failure)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    monkeypatch.setenv("TMPDIR", tmp_path.as_posix())
+    git(work, "commit", "--allow-empty", "-m", "failed checkout")
+    (work / ".git/shallow").write_text(base + "\n", encoding="ascii")
+    base = git(work, "rev-parse", "HEAD")
+    task_row = replace(task(base, "d" * 40), job_name="build", step_name="Check")
+    payload = "alpha\n\n' double\" $(false) $HOME"
+    producer = (
+        "printf '%s\\r\\n' 'Items<<END' 'alpha' '' "
+        + shlex.quote(payload.splitlines()[-1])
+        + " 'END' >> \"$GITHUB_OUTPUT\""
+    )
+    ref = "${{ github.event.pull_request.base.ref || github.ref_name }}"
+    output = "${{ steps.inventory.outputs.items }}"
+    steps = [
+        {
+            "name": "Fetch",
+            "run": 'git fetch --depth=1 origin "$TARGET" && test "$(git rev-parse FETCH_HEAD)" = "$(git rev-parse HEAD)"',
+        },
+        {"id": "inventory", "run": ":" if empty else producer},
+        {
+            "name": "Check",
+            "if": "steps.Inventory.outputs.Items != ''",
+            "env": {"ITEMS": output},
+            "run": f'printf \'%s\' "{output}" > actual\ntest "$(cat actual)" = "$ITEMS"\necho "{LINT}"\nexit 1',
+        },
+    ]
+    cfg = {"jobs": {"build": {"runs-on": "ubuntu-latest", "env": {"TARGET": ref}, "steps": steps}}}
+    (tmp_path / "workflows/fixture.yml").write_text(json.dumps(cfg), encoding="utf-8")
+    offline = []
+
+    def run(container, cmd, timeout, *, network=False):
+        assert network is backend.connected
+        cmd = cmd.replace("/tmp/noema-", shlex.quote(tmp_path.as_posix()) + "/noema-")
+        result = subprocess.run([sh, "-c", cmd], cwd=work, capture_output=True, timeout=timeout)
+        if not network:
+            offline.append((work / "actual").read_bytes().decode())
+        return result.returncode, (result.stdout + result.stderr).decode()
+
+    backend.run = run
+    env.prepare(task_row, work, tmp_path, get_adapter("python"), dossier=build_dossier(task_row, [("build", LINT)]))
+    assert env.record["status"] == ("not_reproduced" if empty else "reproduced"), env.record
+    assert all(s["exit_code"] == 0 for s in env.record["setup"])
+    assert not backend.connected and offline == ([] if empty else [payload, payload])
+    assert git(work, "rev-parse", "refs/remotes/origin/" + env.spec["env"]["TARGET"]) == base
+    assert git(work, "ls-remote", "--heads", "origin").splitlines() == [
+        base + "\trefs/heads/" + env.spec["env"]["TARGET"]
+    ]
+
+
+def test_unknown_output_producer_and_branch_comparison_remain_unknown(tmp_path):
+    steps = [
+        {"if": "env.TARGET == 'noema-eval/local-replay'", "run": "conditional"},
+        {"name": "Check", "run": 'echo "${{ steps.later.outputs.item }}"'},
+        {"id": "later", "run": "producer"},
+    ]
+    text = json.dumps(
+        {
+            "jobs": {
+                "build": {
+                    "runs-on": "ubuntu-latest",
+                    "env": {"TARGET": "${{ github.ref_name }}"},
+                    "steps": steps,
+                }
+            }
+        }
+    )
+    row = replace(task("a" * 40, "b" * 40), job_name="build", step_name="Check")
+    spec = local.plan_environment(row, text, get_adapter("python"), tmp_path)
+    assert spec["blockers"] == ["conditional step", "unresolved expression: ${{ steps.later.outputs.item }}"]
+    assert "output_env" not in spec

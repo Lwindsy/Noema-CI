@@ -44,12 +44,15 @@ _STATUS_ONLY = re.compile(
 )
 
 
-def _env_pairs(contents):
+def _env_pairs(contents, *, outputs=False):
+    kind = "GITHUB_OUTPUT" if outputs else "GITHUB_ENV"
+    if outputs:
+        contents = contents.replace("\r\n", "\n")
     lines = iter(contents.removeprefix("\ufeff").split("\n"))
     for line in filter(None, lines):
         fields = re.split(r"(<<|=)", line, maxsplit=1)
         if len(fields) != 3 or not fields[0] or (fields[1] == "<<" and not fields[2]):
-            raise ValueError("Invalid GITHUB_ENV entry: expected NAME=value or NAME<<delimiter.")
+            raise ValueError(f"Invalid {kind} entry: expected NAME=value or NAME<<delimiter.")
         name, operator, value = fields
         if operator == "<<":
             body = []
@@ -58,9 +61,9 @@ def _env_pairs(contents):
                     break
                 body.append(line)
             else:
-                raise ValueError("Missing GITHUB_ENV closing delimiter.")
+                raise ValueError(f"Missing {kind} closing delimiter.")
             value = "\n".join(body)
-        if not name.startswith(("GITHUB_", "RUNNER_")) and name.upper() != "NODE_OPTIONS":
+        if outputs or (not name.startswith(("GITHUB_", "RUNNER_")) and name.upper() != "NODE_OPTIONS"):
             yield name, value
 
 
@@ -165,6 +168,8 @@ def _view(work, source):
 def plan_environment(task, text, adapter, work, *, action_pins=None, baseline_steps=None):
     """Plan with the display name of the same archived failure that locate_failure selects."""
     options = {"action_pins": action_pins} if action_pins else {}
+    if work is not None:
+        options["local_replay"] = True
     if baseline_steps and baseline_steps["task_id"] == task.id:
         if not task.failed_jobs:
             location = locate_failure(task, text)
@@ -188,6 +193,7 @@ class LocalEnvironment:
         self.baselines = {}
         self.spec = {}
         self.files, self.exports, self.prepend_path = {}, {}, []
+        self.output_values = {}
         status = "none" if self.options["kind"] == "none" else "not_started"
         self.record = dict(
             status=status, image=None, blockers=[], notes=[], setup=[], reproduction=[], used_proxy=False
@@ -256,7 +262,7 @@ class LocalEnvironment:
                         self.record["setup"].append(observation)
                         # ActionRunner processes file commands in finally, including on a failed optional step.
                         try:
-                            self._read_files()
+                            self._read_files(step.get("output_id"))
                         except Exception as exc:
                             observation["exit_code"] = observation["exit_code"] or 1
                             observation["output"] = self.clean(f"{observation['output']}\n{exc}")[-4000:]
@@ -274,6 +280,12 @@ class LocalEnvironment:
         finally:
             if self.env is not None:
                 self.backend.offline(self.env)
+        if condition := self.spec.get("output_condition"):
+            variable, operator = condition
+            if bool(self.output_values[variable]) != (operator == "!="):
+                self.record["status"] = "not_reproduced"
+                self.record["notes"].append("The observed local step output skipped the failing step.")
+                return
         self.snapshot = TemporaryDirectory(dir=work.parent)
         self.base_view = Path(self.snapshot.name) / "base"
         shutil.copytree(work, self.base_view, symlinks=True)
@@ -295,7 +307,7 @@ class LocalEnvironment:
     def _repro_command(self):
         return self.command(
             self.spec["repro_command"],
-            self.spec["repro_env"],
+            self.spec["repro_env"] | self.output_values,
             self.spec["repro_working_directory"],
             shell=self.spec.get("repro_shell"),
         )
@@ -308,7 +320,7 @@ class LocalEnvironment:
             "if [ -x /bin/bash ]; then set -- /bin/bash +e +o pipefail; else set -- /bin/sh; fi\n"
             'exec "$@" -c ' + shlex.quote(script)
         )
-        return self.command(command, self.spec.get("repro_env"), shell="sh", errexit=False)
+        return self.command(command, self.spec["repro_env"] | self.output_values, shell="sh", errexit=False)
 
     def command(self, script, overrides=None, directory=None, *, shell=None, errexit=True):
         if not self.spec:
@@ -329,13 +341,22 @@ class LocalEnvironment:
         shell = shlex.join(["/bin/sh" if shell == "sh" else "/bin/bash", "-ec" if errexit else "-c", script])
         return " && ".join([*init, env + " " + shell])
 
-    def _read_files(self):
+    def _read_files(self, output_id=None):
         files = f"{self.files['GITHUB_ENV']} {self.files['GITHUB_PATH']}"
+        if output_id:
+            files += " " + self.files["GITHUB_OUTPUT"]
         cmd = f'for f in {files}; do if [ -e "$f" ]; then cat -- "$f" || exit 1; fi; printf \'\\0\'; done'
         code, data = self.backend.run(self.env, cmd, self.inner["setup_timeout_seconds"], network=True)
         parts = data.split("\0")
-        if code or len(parts) != 3 or parts[-1]:
+        if code or len(parts) != (4 if output_id else 3) or parts[-1]:
+            if output_id:
+                raise ValueError("Could not read complete runner files including GITHUB_OUTPUT.")
             raise ValueError("Could not read complete GITHUB_ENV and GITHUB_PATH files.")
+        if output_id:
+            values = {k.casefold(): v for k, v in _env_pairs(parts[2], outputs=True)}
+            for name, (step_id, key) in self.spec["output_env"].items():
+                if step_id == output_id:
+                    self.output_values[name] = values.get(key, "")
         paths = list(filter(None, re.split(r"\r\n|\r|\n", parts[1].removeprefix("\ufeff"))))
         self.prepend_path = list(dict.fromkeys([*reversed(paths), *self.prepend_path]))
         exports = {}

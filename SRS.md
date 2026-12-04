@@ -532,7 +532,7 @@ verify: "pytest tests/test_x.py"
 - `usage.skills` 和 `skill_seconds` 是本组检索和学习的花费与耗时，已计入 `usage.cost_usd` 和 `wall_seconds`，不占单题的修复预算。共用结果的花费和耗时 = `no-skill` 组那一条的值 + 本组的 skill 部分。
 - 每个带 skill 的运行目录下有 `skill_events.jsonl`（检索、注入、学到、合并、晋升、淘汰、升级为全局、未学习及原因），用于 FR-EVAL-7 的 skill 数量曲线和 FR-EVAL-8 的分析。
 
-回放配置里相应的键：`arm`；`learning.ci_passes`（1 或 2）；带 skill 的组必填 `skills`：`base_run`（已完成的 `no-skill` 运行）、`top_k`、`max_selected`、`max_chars`、`promote_after`、`retire_after`、`repo_identity`（`eval_repo` 或 `task`，主实验用 `eval_repo`）。带 skill 的组启动时核对基线运行的任务清单、数据清单哈希、代码提交号和其余配置完全相同。
+回放配置里相应的键：`arm`；`learning.ci_passes`（1 或 2）；带 skill 的组必填 `skills`：`base_run`（已完成的 `no-skill` 运行）、`top_k`、`max_selected`、`max_chars`、`promote_after`、`retire_after`、`repo_identity`（`eval_repo` 或 `task`，主实验用 `eval_repo`）。带 skill 的组启动时核对基线运行的任务清单、数据清单哈希、代码提交号和其余配置完全相同。各组回放启动时从 Noema-CI 包所在检出读取短提交号，用于新运行的 `run.json` 中的 `git_commit`；取不到时在运行任务前报错。
 
 ### 6.5 假设记录（Hypothesis）
 
